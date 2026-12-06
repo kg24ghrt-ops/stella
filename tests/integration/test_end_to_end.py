@@ -3,10 +3,11 @@
 import tempfile
 
 import torch
+from stella.tokenizer import StellaTokenizer, StellaTokenizerConfig
+
 from stella.config import StellaConfig
 from stella.inference import StellaInferenceAPI
 from stella.model import StellaForMaskedLM, StellaModel
-from stella.tokenizer import StellaTokenizer, StellaTokenizerConfig
 from stella.utils import count_parameters
 
 
