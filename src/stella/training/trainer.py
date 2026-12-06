@@ -22,7 +22,7 @@ from ..config import StellaConfig
 from ..model.model import (
     StellaForContrastive,
     StellaForMaskedLM,
-    StellaForSequenceClassification,
+    StellaForSentencePairClassification,
 )
 from .arguments import StellaTrainingArguments
 
@@ -61,9 +61,18 @@ def mlm_collator(
     """
 
     def collate(features: List[Dict]) -> Dict[str, torch.Tensor]:
-        input_ids = torch.stack([f["input_ids"] for f in features])
+        input_ids_list = [f["input_ids"] for f in features]
+        batch = len(input_ids_list)
+        seq_len = max(s.shape[0] for s in input_ids_list)
+
+        # Pad input_ids to max length in batch.
+        input_ids = torch.full((batch, seq_len), pad_id, dtype=input_ids_list[0].dtype)
+        attention_mask = torch.zeros((batch, seq_len), dtype=torch.long)
+        for i, s in enumerate(input_ids_list):
+            input_ids[i, : s.shape[0]] = s
+            attention_mask[i, : s.shape[0]] = 1
+
         labels = input_ids.clone()
-        batch, seq_len = input_ids.shape
 
         # Probability matrix; exclude padding, the mask token, and all other
         # special tokens from masking.
@@ -86,7 +95,11 @@ def mlm_collator(
         random_words = torch.randint(vocab_size, (batch, seq_len), dtype=torch.long)
         input_ids[indices_random] = random_words[indices_random]
 
-        return {"input_ids": input_ids, "labels": labels}
+        return {
+            "input_ids": input_ids,
+            "attention_mask": attention_mask,
+            "labels": labels,
+        }
 
     return collate
 
@@ -154,7 +167,7 @@ class Trainer:
         if self.args.objective == "contrastive":
             return StellaForContrastive(config)
         if self.args.objective == "classification":
-            return StellaForSequenceClassification(config, num_labels=self.args.num_labels)
+            return StellaForSentencePairClassification(config, num_labels=self.args.num_labels)
         raise ValueError(f"Unsupported objective: {self.args.objective}")
 
     def _build_optimizer(self):

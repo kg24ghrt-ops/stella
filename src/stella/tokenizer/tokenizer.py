@@ -19,11 +19,13 @@ def _load_tokenizers():
     """Lazily import the `tokenizers` library so the package can be imported
     even when the optional heavy dependency is not installed at import time."""
     from tokenizers import Tokenizer
+    from tokenizers.decoders import WordLevel as WordLevelDecoder
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import Whitespace
+    from tokenizers.processors import TemplateProcessing
     from tokenizers.trainers import WordLevelTrainer
 
-    return Tokenizer, WordLevel, Whitespace, WordLevelTrainer
+    return Tokenizer, WordLevel, WordLevelDecoder, Whitespace, WordLevelTrainer, TemplateProcessing
 
 
 DEFAULT_SPECIAL_TOKENS = ["[PAD]", "[BOS]", "[EOS]", "[MASK]", "[CLS]", "[SEP]", "[UNK]"]
@@ -55,6 +57,23 @@ class StellaTokenizer:
         self.config = config
         self._tokenizer: Optional[Tokenizer] = None
 
+    def _configure_post_processor(self, tokenizer) -> None:
+        """Configure the tokenizer post-processor to insert special tokens.
+
+        Single:  [CLS] $A [SEP]
+        Pair:    [CLS] $A [SEP] [CLS] $B [SEP]
+        """
+        _, _, _, _, _, TemplateProcessing = _load_tokenizers()
+
+        cls_id = tokenizer.token_to_id(self.config.cls_token)
+        sep_id = tokenizer.token_to_id(self.config.sep_token)
+
+        tokenizer.post_processor = TemplateProcessing(
+            single="[CLS] $A [SEP]",
+            pair="[CLS] $A [SEP] [CLS] $B [SEP]",
+            special_tokens=[("[CLS]", cls_id), ("[SEP]", sep_id)],
+        )
+
     # ------------------------------------------------------------------ training
     def train_from_iterator(
         self,
@@ -64,7 +83,14 @@ class StellaTokenizer:
     ) -> None:
         """Train a WordLevel tokenizer from an iterator of text strings."""
         vocab_size = vocab_size or self.config.vocab_size
-        Tokenizer, WordLevel, Whitespace, WordLevelTrainer = _load_tokenizers()
+        (
+            Tokenizer,
+            WordLevel,
+            WordLevelDecoder,
+            Whitespace,
+            WordLevelTrainer,
+            TemplateProcessing,
+        ) = _load_tokenizers()
 
         tokenizer = Tokenizer(WordLevel(unk_token=self.config.unk_token))
         tokenizer.pre_tokenizer = Whitespace()
@@ -75,6 +101,8 @@ class StellaTokenizer:
             show_progress=show_progress,
         )
         tokenizer.train_from_iterator(texts, trainer=trainer)
+
+        self._configure_post_processor(tokenizer)
 
         # Lowercasing is handled upstream by the caller if desired; the
         # tokenizer itself preserves case to keep the interface explicit.
@@ -138,9 +166,10 @@ class StellaTokenizer:
             cfg = json.load(f)
         config = StellaTokenizerConfig(**cfg)
 
-        Tokenizer, _, _, _ = _load_tokenizers()
+        Tokenizer, _, _, _, _, _ = _load_tokenizers()
         tokenizer = Tokenizer.from_file(os.path.join(directory, "tokenizer.json"))
         instance = cls(config)
+        instance._configure_post_processor(tokenizer)
         instance._tokenizer = tokenizer
         return instance
 

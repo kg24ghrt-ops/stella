@@ -157,11 +157,54 @@ class StellaForContrastive(PreTrainedModel):
         input_ids: Optional[torch.LongTensor] = None,
         attention_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.LongTensor] = None,
+        input_ids_a: Optional[torch.LongTensor] = None,
+        attention_mask_a: Optional[torch.Tensor] = None,
+        input_ids_b: Optional[torch.LongTensor] = None,
+        attention_mask_b: Optional[torch.Tensor] = None,
         labels: Optional[torch.LongTensor] = None,  # positive-pair indicator per row
         temperature: Optional[float] = None,
         num_passes: Optional[int] = None,
         return_dict: bool = True,
     ):
+        # Sentence-pair mode: encode both sentences and compute pairwise similarity.
+        if input_ids_a is not None and input_ids_b is not None:
+            outputs_a = self.stella(
+                input_ids=input_ids_a,
+                attention_mask=attention_mask_a,
+                position_ids=position_ids,
+                num_passes=num_passes,
+                return_dict=return_dict,
+            )
+            outputs_b = self.stella(
+                input_ids=input_ids_b,
+                attention_mask=attention_mask_b,
+                position_ids=position_ids,
+                num_passes=num_passes,
+                return_dict=return_dict,
+            )
+            pooler_a = outputs_a.pooler_output if return_dict else outputs_a[0][:, 0]
+            pooler_b = outputs_b.pooler_output if return_dict else outputs_b[0][:, 0]
+            emb_a = self.contrastive_head(pooler_a)
+            emb_b = self.contrastive_head(pooler_b)
+
+            loss = None
+            logits = None
+            if labels is not None:
+                temp = self.config.contrastive_temperature if temperature is None else temperature
+                logits = emb_a @ emb_b.T / temp
+                # labels: for each row i, the index of its positive partner in B.
+                loss_fct = nn.CrossEntropyLoss()
+                loss = loss_fct(logits, labels)
+
+            if not return_dict:
+                return (loss, emb_a, emb_b, logits) if loss is not None else (emb_a, emb_b)
+            return StellaContrastiveOutput(
+                loss=loss,
+                sentence_embeddings=emb_a,
+                logits=logits,
+            )
+
+        # Single-sentence mode (batch-in-batch contrastive).
         outputs = self.stella(
             input_ids=input_ids,
             attention_mask=attention_mask,

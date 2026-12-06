@@ -210,14 +210,18 @@ class TokenizedTextDataset(Dataset):
         text = self.examples[idx].text
         ids = self.tokenizer.encode(text, add_special_tokens=True)
         ids = ids[: self.max_seq_length]
-        return {"input_ids": torch.tensor(ids, dtype=torch.long)}
+        return {
+            "input_ids": torch.tensor(ids, dtype=torch.long),
+            "attention_mask": torch.ones(len(ids), dtype=torch.long),
+        }
 
 
 class TokenizedPairDataset(Dataset):
     """Tokenizes sentence-pair examples for contrastive / pair training.
 
-    Returns dicts with ``input_ids_a`` and ``input_ids_b`` tensors, plus an
-    optional ``label`` tensor when the examples carry labels.
+    Returns dicts with ``input_ids_a``, ``attention_mask_a``, ``input_ids_b``,
+    ``attention_mask_b`` tensors, plus an optional ``label`` tensor when the
+    examples carry labels.
     """
 
     def __init__(
@@ -237,15 +241,13 @@ class TokenizedPairDataset(Dataset):
 
     def __getitem__(self, idx: int) -> Dict[str, torch.Tensor]:
         ex = self.examples[idx]
+        ids_a = self.tokenizer.encode(ex.text_a, add_special_tokens=True)[: self.max_seq_length]
+        ids_b = self.tokenizer.encode(ex.text_b, add_special_tokens=True)[: self.max_seq_length]
         item: Dict[str, torch.Tensor] = {
-            "input_ids_a": torch.tensor(
-                self.tokenizer.encode(ex.text_a, add_special_tokens=True)[: self.max_seq_length],
-                dtype=torch.long,
-            ),
-            "input_ids_b": torch.tensor(
-                self.tokenizer.encode(ex.text_b, add_special_tokens=True)[: self.max_seq_length],
-                dtype=torch.long,
-            ),
+            "input_ids_a": torch.tensor(ids_a, dtype=torch.long),
+            "attention_mask_a": torch.ones(len(ids_a), dtype=torch.long),
+            "input_ids_b": torch.tensor(ids_b, dtype=torch.long),
+            "attention_mask_b": torch.ones(len(ids_b), dtype=torch.long),
         }
         if self.include_labels and ex.label is not None:
             item["label"] = torch.tensor(ex.label, dtype=torch.long)
@@ -296,22 +298,39 @@ def contrastive_collator(pad_id: int):
     def collate(features: List[Dict]) -> Dict[str, torch.Tensor]:
         input_ids_a = _pad_sequences([f["input_ids_a"] for f in features], pad_id)
         input_ids_b = _pad_sequences([f["input_ids_b"] for f in features], pad_id)
+        attention_mask_a = _pad_sequences([f["attention_mask_a"] for f in features], 0)
+        attention_mask_b = _pad_sequences([f["attention_mask_b"] for f in features], 0)
         batch_size = input_ids_a.shape[0]
         labels = torch.arange(batch_size, dtype=torch.long)
-        return {"input_ids_a": input_ids_a, "input_ids_b": input_ids_b, "labels": labels}
+        return {
+            "input_ids_a": input_ids_a,
+            "attention_mask_a": attention_mask_a,
+            "input_ids_b": input_ids_b,
+            "attention_mask_b": attention_mask_b,
+            "labels": labels,
+        }
 
     return collate
 
 
 def classification_collator(pad_id: int):
-    """Collator for single-sentence classification training.
+    """Collator for sentence-pair classification training.
 
-    Pads ``input_ids`` and stacks ``label``.
+    Pads ``input_ids_a`` and ``input_ids_b`` and stacks ``label``.
     """
 
     def collate(features: List[Dict]) -> Dict[str, torch.Tensor]:
-        input_ids = _pad_sequences([f["input_ids"] for f in features], pad_id)
+        input_ids_a = _pad_sequences([f["input_ids_a"] for f in features], pad_id)
+        input_ids_b = _pad_sequences([f["input_ids_b"] for f in features], pad_id)
+        attention_mask_a = _pad_sequences([f["attention_mask_a"] for f in features], 0)
+        attention_mask_b = _pad_sequences([f["attention_mask_b"] for f in features], 0)
         labels = torch.stack([f["label"] for f in features])
-        return {"input_ids": input_ids, "labels": labels}
+        return {
+            "input_ids_a": input_ids_a,
+            "attention_mask_a": attention_mask_a,
+            "input_ids_b": input_ids_b,
+            "attention_mask_b": attention_mask_b,
+            "labels": labels,
+        }
 
     return collate
