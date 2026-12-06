@@ -13,7 +13,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from stella.data.dataset import DataConfig, load_text_dataset
+from stella.data.dataset import (
+    DataConfig,
+    build_pair_dataset,
+    build_text_dataset,
+    classification_collator,
+    contrastive_collator,
+)
+from stella.tokenizer import StellaTokenizer
 from stella.training import (
     StellaTrainingArguments,
     SyntheticTextDataset,
@@ -28,6 +35,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--objective", choices=["mlm", "contrastive", "classification"], default="mlm")
     parser.add_argument("--train-path", type=str, default=None)
     parser.add_argument("--validation-path", type=str, default=None)
+    parser.add_argument("--tokenizer-path", type=str, default=None, help="Saved tokenizer directory")
     parser.add_argument("--vocab-size", type=int, default=8192)
     parser.add_argument("--hidden-size", type=int, default=192)
     parser.add_argument("--num-layers", type=int, default=6)
@@ -51,6 +59,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--resume-from-checkpoint", type=str, default=None)
     parser.add_argument("--synthetic", action="store_true", help="Use synthetic data (CI smoke mode).")
     return parser
+
+
+def _load_tokenizer(args) -> StellaTokenizer:
+    """Load a saved tokenizer for real-data training."""
+    if not args.tokenizer_path:
+        print(
+            "Error: --tokenizer-path is required for real-data training.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+    return StellaTokenizer.load(args.tokenizer_path)
 
 
 def main(argv=None) -> int:
@@ -88,30 +107,89 @@ def main(argv=None) -> int:
 
     if args.synthetic:
         train_dataset = SyntheticTextDataset(
-            num_examples=512, seq_length=args.max_seq_length, vocab_size=args.vocab_size, seed=args.seed
+            num_examples=512,
+            seq_length=args.max_seq_length,
+            vocab_size=args.vocab_size,
+            seed=args.seed,
         )
         eval_dataset = SyntheticTextDataset(
-            num_examples=64, seq_length=args.max_seq_length, vocab_size=args.vocab_size, seed=args.seed + 1
+            num_examples=64,
+            seq_length=args.max_seq_length,
+            vocab_size=args.vocab_size,
+            seed=args.seed + 1,
+        )
+        data_collator = (
+            mlm_collator(
+                tokenizer_mask_id=3,
+                pad_id=0,
+                vocab_size=args.vocab_size,
+                mlm_probability=args.mlm_probability,
+                special_token_ids=[1, 2, 4, 5],
+            )
+            if args.objective == "mlm"
+            else None
         )
     else:
         if not args.train_path:
             print("Error: --train-path required unless --synthetic is set.", file=sys.stderr)
             return 2
+        tokenizer = _load_tokenizer(args)
         data_config = DataConfig(train_path=args.train_path, validation_path=args.validation_path)
-        train_dataset = load_text_dataset(args.train_path, data_config)
-        eval_dataset = load_text_dataset(args.validation_path, data_config) if args.validation_path else None
 
-    data_collator = (
-        mlm_collator(
-            tokenizer_mask_id=3,
-            pad_id=0,
-            vocab_size=args.vocab_size,
-            mlm_probability=args.mlm_probability,
-            special_token_ids=[1, 2, 4, 5],  # BOS, EOS, CLS, SEP
-        )
-        if args.objective == "mlm"
-        else None
-    )
+        if args.objective == "mlm":
+            train_dataset = build_text_dataset(args.train_path, tokenizer, args.max_seq_length, data_config)
+            eval_dataset = (
+                build_text_dataset(args.validation_path, tokenizer, args.max_seq_length, data_config)
+                if args.validation_path
+                else None
+            )
+            data_collator = mlm_collator(
+                tokenizer_mask_id=tokenizer.mask_token_id,
+                pad_id=tokenizer.pad_token_id,
+                vocab_size=args.vocab_size,
+                mlm_probability=args.mlm_probability,
+                special_token_ids=[
+                    tokenizer.bos_token_id,
+                    tokenizer.eos_token_id,
+                    tokenizer.cls_token_id,
+                    tokenizer.sep_token_id,
+                ],
+            )
+        elif args.objective == "contrastive":
+            train_dataset = build_pair_dataset(
+                args.train_path, tokenizer, args.max_seq_length, include_labels=False, config=data_config
+            )
+            eval_dataset = (
+                build_pair_dataset(
+                    args.validation_path,
+                    tokenizer,
+                    args.max_seq_length,
+                    include_labels=False,
+                    config=data_config,
+                )
+                if args.validation_path
+                else None
+            )
+            data_collator = contrastive_collator(pad_id=tokenizer.pad_token_id)
+        elif args.objective == "classification":
+            train_dataset = build_pair_dataset(
+                args.train_path, tokenizer, args.max_seq_length, include_labels=True, config=data_config
+            )
+            eval_dataset = (
+                build_pair_dataset(
+                    args.validation_path,
+                    tokenizer,
+                    args.max_seq_length,
+                    include_labels=True,
+                    config=data_config,
+                )
+                if args.validation_path
+                else None
+            )
+            data_collator = classification_collator(pad_id=tokenizer.pad_token_id)
+        else:
+            print(f"Error: unsupported objective {args.objective}", file=sys.stderr)
+            return 2
 
     trainer = Trainer(
         args=training_args,

@@ -12,7 +12,10 @@ import csv
 import hashlib
 import os
 from dataclasses import dataclass
-from typing import Iterator, List, Optional, Sequence
+from typing import Dict, Iterator, List, Optional, Sequence
+
+import torch
+from torch.utils.data import Dataset
 
 
 class DatasetError(ValueError):
@@ -175,3 +178,140 @@ def batch_iterable(examples: Sequence, batch_size: int, shuffle: bool = False) -
     for start in range(0, len(indices), batch_size):
         batch_idx = indices[start : start + batch_size]
         yield [examples[i] for i in batch_idx]
+
+
+# --------------------------------------------------------------------------- #
+# Tokenized datasets (bridge raw text -> token-id tensors for the Trainer)
+# --------------------------------------------------------------------------- #
+
+
+class TokenizedTextDataset(Dataset):
+    """Tokenizes plain-text examples for MLM training.
+
+    Each example is encoded with the supplied tokenizer and truncated to
+    ``max_seq_length``. Returns dicts with an ``input_ids`` tensor; the MLM
+    collator adds dynamic masking labels.
+    """
+
+    def __init__(
+        self,
+        examples: Sequence[TextExample],
+        tokenizer,
+        max_seq_length: int = 128,
+    ):
+        self.examples = list(examples)
+        self.tokenizer = tokenizer
+        self.max_seq_length = max_seq_length
+
+    def __len__(self) -> int:
+        return len(self.examples)
+
+    def __getitem__(self, idx: int) -> Dict[str, torch.Tensor]:
+        text = self.examples[idx].text
+        ids = self.tokenizer.encode(text, add_special_tokens=True)
+        ids = ids[: self.max_seq_length]
+        return {"input_ids": torch.tensor(ids, dtype=torch.long)}
+
+
+class TokenizedPairDataset(Dataset):
+    """Tokenizes sentence-pair examples for contrastive / pair training.
+
+    Returns dicts with ``input_ids_a`` and ``input_ids_b`` tensors, plus an
+    optional ``label`` tensor when the examples carry labels.
+    """
+
+    def __init__(
+        self,
+        examples: Sequence[SentencePairExample],
+        tokenizer,
+        max_seq_length: int = 128,
+        include_labels: bool = False,
+    ):
+        self.examples = list(examples)
+        self.tokenizer = tokenizer
+        self.max_seq_length = max_seq_length
+        self.include_labels = include_labels
+
+    def __len__(self) -> int:
+        return len(self.examples)
+
+    def __getitem__(self, idx: int) -> Dict[str, torch.Tensor]:
+        ex = self.examples[idx]
+        item: Dict[str, torch.Tensor] = {
+            "input_ids_a": torch.tensor(
+                self.tokenizer.encode(ex.text_a, add_special_tokens=True)[: self.max_seq_length],
+                dtype=torch.long,
+            ),
+            "input_ids_b": torch.tensor(
+                self.tokenizer.encode(ex.text_b, add_special_tokens=True)[: self.max_seq_length],
+                dtype=torch.long,
+            ),
+        }
+        if self.include_labels and ex.label is not None:
+            item["label"] = torch.tensor(ex.label, dtype=torch.long)
+        return item
+
+
+def build_text_dataset(
+    path: str, tokenizer, max_seq_length: int, config: Optional[DataConfig] = None
+) -> TokenizedTextDataset:
+    """Load a text dataset from disk and tokenize it for MLM training."""
+    examples = load_text_dataset(path, config)
+    return TokenizedTextDataset(examples, tokenizer, max_seq_length=max_seq_length)
+
+
+def build_pair_dataset(
+    path: str,
+    tokenizer,
+    max_seq_length: int,
+    include_labels: bool = False,
+    config: Optional[DataConfig] = None,
+) -> TokenizedPairDataset:
+    """Load a sentence-pair dataset from disk and tokenize it."""
+    examples = load_sentence_pair_dataset(path, config)
+    return TokenizedPairDataset(examples, tokenizer, max_seq_length=max_seq_length, include_labels=include_labels)
+
+
+# --------------------------------------------------------------------------- #
+# Collators
+# --------------------------------------------------------------------------- #
+
+
+def _pad_sequences(sequences: List[torch.Tensor], pad_id: int) -> torch.Tensor:
+    """Pad a list of 1D token-id tensors to the max length in the batch."""
+    max_len = max(s.shape[0] for s in sequences)
+    padded = torch.full((len(sequences), max_len), pad_id, dtype=sequences[0].dtype)
+    for i, s in enumerate(sequences):
+        padded[i, : s.shape[0]] = s
+    return padded
+
+
+def contrastive_collator(pad_id: int):
+    """Collator for contrastive sentence-pair training.
+
+    Pads ``input_ids_a`` and ``input_ids_b`` and sets ``labels`` to
+    ``arange(batch_size)`` so row ``i``'s positive partner is column ``i``.
+    """
+
+    def collate(features: List[Dict]) -> Dict[str, torch.Tensor]:
+        input_ids_a = _pad_sequences([f["input_ids_a"] for f in features], pad_id)
+        input_ids_b = _pad_sequences([f["input_ids_b"] for f in features], pad_id)
+        batch_size = input_ids_a.shape[0]
+        labels = torch.arange(batch_size, dtype=torch.long)
+        return {"input_ids_a": input_ids_a, "input_ids_b": input_ids_b, "labels": labels}
+
+    return collate
+
+
+def classification_collator(pad_id: int):
+    """Collator for single-sentence classification training.
+
+    Pads ``input_ids`` and stacks ``label``.
+    """
+
+    def collate(features: List[Dict]) -> Dict[str, torch.Tensor]:
+        input_ids = _pad_sequences([f["input_ids"] for f in features], pad_id)
+        labels = torch.stack([f["label"] for f in features])
+        return {"input_ids": input_ids, "labels": labels}
+
+    return collate
