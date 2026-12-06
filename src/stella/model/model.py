@@ -7,7 +7,7 @@ import torch.nn as nn
 from transformers import PreTrainedModel
 from transformers.modeling_outputs import BaseModelOutputWithPooling
 
-from .config import StellaConfig
+from ..config import StellaConfig
 from .embeddings import StellaEmbeddings
 from .encoder import StellaEncoder
 from .heads import (

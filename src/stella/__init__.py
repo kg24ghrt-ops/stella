@@ -4,8 +4,8 @@ from .config import StellaConfig
 from .model.model import (
     StellaForContrastive,
     StellaForMaskedLM,
-    StellaForSequenceClassification,
     StellaForSentencePairClassification,
+    StellaForSequenceClassification,
     StellaModel,
 )
 
