@@ -1,6 +1,6 @@
 """Stella M1 tokenizer interface.
 
-Trains and loads a word-level/BPE-style tokenizer. Vocabulary target is 8,192
+Trains and loads a BPE tokenizer. Vocabulary target is 8,192
 but fully configurable. No training corpus is selected or downloaded here;
 callers supply local text files.
 """
@@ -19,12 +19,13 @@ def _load_tokenizers():
     """Lazily import the `tokenizers` library so the package can be imported
     even when the optional heavy dependency is not installed at import time."""
     from tokenizers import Tokenizer
-    from tokenizers.models import WordLevel
-    from tokenizers.pre_tokenizers import Whitespace
+    from tokenizers.decoders import ByteLevel as ByteLevelDecoder
+    from tokenizers.models import BPE
+    from tokenizers.pre_tokenizers import ByteLevel
     from tokenizers.processors import TemplateProcessing
-    from tokenizers.trainers import WordLevelTrainer
+    from tokenizers.trainers import BpeTrainer
 
-    return Tokenizer, WordLevel, Whitespace, WordLevelTrainer, TemplateProcessing
+    return Tokenizer, BPE, ByteLevel, ByteLevelDecoder, BpeTrainer, TemplateProcessing
 
 
 DEFAULT_SPECIAL_TOKENS = ["[PAD]", "[BOS]", "[EOS]", "[MASK]", "[CLS]", "[SEP]", "[UNK]"]
@@ -80,20 +81,22 @@ class StellaTokenizer:
         vocab_size: Optional[int] = None,
         show_progress: bool = False,
     ) -> None:
-        """Train a WordLevel tokenizer from an iterator of text strings."""
+        """Train a BPE tokenizer from an iterator of text strings."""
         vocab_size = vocab_size or self.config.vocab_size
         (
             Tokenizer,
-            WordLevel,
-            Whitespace,
-            WordLevelTrainer,
+            BPE,
+            ByteLevel,
+            ByteLevelDecoder,
+            BpeTrainer,
             TemplateProcessing,
         ) = _load_tokenizers()
 
-        tokenizer = Tokenizer(WordLevel(unk_token=self.config.unk_token))
-        tokenizer.pre_tokenizer = Whitespace()
+        tokenizer = Tokenizer(BPE(unk_token=self.config.unk_token))
+        tokenizer.pre_tokenizer = ByteLevel()
+        tokenizer.decoder = ByteLevelDecoder()
 
-        trainer = WordLevelTrainer(
+        trainer = BpeTrainer(
             vocab_size=vocab_size,
             special_tokens=self.config.special_tokens,
             show_progress=show_progress,

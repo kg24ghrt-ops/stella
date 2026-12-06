@@ -188,9 +188,10 @@ def batch_iterable(examples: Sequence, batch_size: int, shuffle: bool = False) -
 class TokenizedTextDataset(Dataset):
     """Tokenizes plain-text examples for MLM training.
 
-    Each example is encoded with the supplied tokenizer and truncated to
-    ``max_seq_length``. Returns dicts with an ``input_ids`` tensor; the MLM
-    collator adds dynamic masking labels.
+    Each document is encoded fully and split into contiguous blocks of
+    ``max_seq_length`` tokens. Long documents therefore contribute multiple
+    training examples instead of being truncated. Returns dicts with an
+    ``input_ids`` tensor; the MLM collator adds dynamic masking labels.
     """
 
     def __init__(
@@ -199,17 +200,23 @@ class TokenizedTextDataset(Dataset):
         tokenizer,
         max_seq_length: int = 128,
     ):
-        self.examples = list(examples)
         self.tokenizer = tokenizer
         self.max_seq_length = max_seq_length
+        # Each block is (source_index, token_ids) so long documents contribute
+        # multiple training examples.
+        self.blocks: List[tuple] = []
+        for src_idx, example in enumerate(examples):
+            ids = self.tokenizer.encode(example.text, add_special_tokens=True)
+            # Split into contiguous blocks of max_seq_length.
+            for start in range(0, len(ids), max_seq_length):
+                chunk = ids[start : start + max_seq_length]
+                self.blocks.append((src_idx, chunk))
 
     def __len__(self) -> int:
-        return len(self.examples)
+        return len(self.blocks)
 
     def __getitem__(self, idx: int) -> Dict[str, torch.Tensor]:
-        text = self.examples[idx].text
-        ids = self.tokenizer.encode(text, add_special_tokens=True)
-        ids = ids[: self.max_seq_length]
+        _, ids = self.blocks[idx]
         return {
             "input_ids": torch.tensor(ids, dtype=torch.long),
             "attention_mask": torch.ones(len(ids), dtype=torch.long),
@@ -257,7 +264,11 @@ class TokenizedPairDataset(Dataset):
 def build_text_dataset(
     path: str, tokenizer, max_seq_length: int, config: Optional[DataConfig] = None
 ) -> TokenizedTextDataset:
-    """Load a text dataset from disk and tokenize it for MLM training."""
+    """Load a text dataset from disk and tokenize it for MLM training.
+
+    Documents are split into contiguous blocks of ``max_seq_length`` tokens,
+    so long documents contribute multiple training examples.
+    """
     examples = load_text_dataset(path, config)
     return TokenizedTextDataset(examples, tokenizer, max_seq_length=max_seq_length)
 
