@@ -3,7 +3,6 @@
 import tempfile
 
 import torch
-
 from stella.config import StellaConfig
 from stella.inference import StellaInferenceAPI
 from stella.model import StellaForMaskedLM, StellaModel
