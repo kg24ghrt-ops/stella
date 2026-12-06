@@ -99,13 +99,13 @@ def main(argv=None) -> int:
             return 2
         data_config = DataConfig(train_path=args.train_path, validation_path=args.validation_path)
         train_dataset = load_text_dataset(args.train_path, data_config)
-        eval_dataset = (
-            load_text_dataset(args.validation_path, data_config) if args.validation_path else None
-        )
+        eval_dataset = load_text_dataset(args.validation_path, data_config) if args.validation_path else None
 
-    data_collator = mlm_collator(
-        tokenizer_mask_id=3, pad_id=0, vocab_size=args.vocab_size, mlm_probability=args.mlm_probability
-    ) if args.objective == "mlm" else None
+    data_collator = (
+        mlm_collator(tokenizer_mask_id=3, pad_id=0, vocab_size=args.vocab_size, mlm_probability=args.mlm_probability)
+        if args.objective == "mlm"
+        else None
+    )
 
     trainer = Trainer(
         args=training_args,

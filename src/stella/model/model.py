@@ -234,9 +234,7 @@ class StellaForSequenceClassification(PreTrainedModel):
         if not return_dict:
             return (loss, logits) if loss is not None else (logits,)
 
-        return StellaClassificationOutput(
-            loss=loss, logits=logits, sentence_embedding=pooler
-        )
+        return StellaClassificationOutput(loss=loss, logits=logits, sentence_embedding=pooler)
 
 
 class StellaForSentencePairClassification(PreTrainedModel):
@@ -286,9 +284,7 @@ class StellaForSentencePairClassification(PreTrainedModel):
         emb_a = self._encode(input_ids_a, attention_mask_a, None, num_passes, return_dict)
         emb_b = self._encode(input_ids_b, attention_mask_b, None, num_passes, return_dict)
 
-        combined = torch.cat(
-            [emb_a, emb_b, torch.abs(emb_a - emb_b), emb_a * emb_b], dim=-1
-        )
+        combined = torch.cat([emb_a, emb_b, torch.abs(emb_a - emb_b), emb_a * emb_b], dim=-1)
         combined = self.pair_projection(combined)
         logits = self.classifier(combined)
 

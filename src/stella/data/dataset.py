@@ -158,20 +158,14 @@ def load_sentence_pair_dataset(
     return examples
 
 
-def validate_token_ids(
-    ids: Sequence[int], vocab_size: int, allow_special: bool = True
-) -> None:
+def validate_token_ids(ids: Sequence[int], vocab_size: int, allow_special: bool = True) -> None:
     """Validate that all token IDs are within [0, vocab_size)."""
     for i, tid in enumerate(ids):
         if not isinstance(tid, int) or tid < 0 or tid >= vocab_size:
-            raise ValueError(
-                f"Invalid token ID at position {i}: {tid!r} (vocab_size={vocab_size})"
-            )
+            raise ValueError(f"Invalid token ID at position {i}: {tid!r} (vocab_size={vocab_size})")
 
 
-def batch_iterable(
-    examples: Sequence, batch_size: int, shuffle: bool = False
-) -> Iterator[List]:
+def batch_iterable(examples: Sequence, batch_size: int, shuffle: bool = False) -> Iterator[List]:
     """Yield batches of examples. Deterministic order unless shuffle=True."""
     import random
 

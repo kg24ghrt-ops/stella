@@ -39,9 +39,7 @@ class SyntheticTextDataset(Dataset):
 
     def __init__(self, num_examples: int = 256, seq_length: int = 32, vocab_size: int = 8192, seed: int = 42):
         rng = random.Random(seed)
-        self.examples = [
-            [rng.randrange(vocab_size) for _ in range(seq_length)] for _ in range(num_examples)
-        ]
+        self.examples = [[rng.randrange(vocab_size) for _ in range(seq_length)] for _ in range(num_examples)]
 
     def __len__(self):
         return len(self.examples)
@@ -121,6 +119,7 @@ class Trainer:
 
         if args.resume_from_checkpoint:
             self.load_checkpoint(args.resume_from_checkpoint)
+
     def _build_model(self):
         config = StellaConfig(
             vocab_size=self.args.vocab_size,
@@ -157,9 +156,7 @@ class Trainer:
     def _build_scheduler(self):
         num_training_steps = self.args.max_steps
         if self.args.lr_scheduler_type == "linear":
-            return get_linear_schedule_with_warmup(
-                self.optimizer, self.args.warmup_steps, num_training_steps
-            )
+            return get_linear_schedule_with_warmup(self.optimizer, self.args.warmup_steps, num_training_steps)
         return None
 
     # ------------------------------------------------------------------ checkpoint (interrupt-safe)
@@ -172,9 +169,7 @@ class Trainer:
         tmp_dir = tempfile.mkdtemp(prefix="stella-ckpt-tmp-", dir=self.args.output_dir)
         try:
             self.model.save_pretrained(tmp_dir)
-            self.args.output_dir and self._save_json(
-                os.path.join(tmp_dir, "training_args.json"), asdict(self.args)
-            )
+            self.args.output_dir and self._save_json(os.path.join(tmp_dir, "training_args.json"), asdict(self.args))
             state = {
                 "global_step": self.global_step,
                 "epoch": self.epoch,
@@ -195,6 +190,7 @@ class Trainer:
 
     def _save_json(self, path, obj):
         import json
+
         with open(path, "w", encoding="utf-8") as f:
             json.dump(obj, f, indent=2, default=str)
 
@@ -270,9 +266,7 @@ class Trainer:
 
                     if self.global_step % self.args.logging_steps == 0:
                         avg_loss = total_loss / max(1, steps_in_epoch)
-                        self.history.append(
-                            {"step": self.global_step, "loss": avg_loss, "lr": self._current_lr()}
-                        )
+                        self.history.append({"step": self.global_step, "loss": avg_loss, "lr": self._current_lr()})
                         total_loss = 0.0
                         steps_in_epoch = 0
 
