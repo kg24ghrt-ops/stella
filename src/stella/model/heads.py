@@ -1,31 +1,30 @@
 """Task heads for Stella M1: MLM, contrastive projection, classification."""
 
-import torch
 import torch.nn as nn
 
 
 class StellaMLMHead(nn.Module):
     """Masked language modeling head.
 
-    Ties the output projection weight to the token embedding matrix where
-    configured (weight tying). A separate bias is learned.
+    Projects contextual token embeddings to vocabulary logits. The decoder is a
+    separate linear projection (its own weight and bias) so that
+    ``save_pretrained`` / ``from_pretrained`` serialization works cleanly with
+    tied-weight-free checkpoints. Weight tying with the token embedding can be
+    re-added externally if desired without changing this head's interface.
     """
 
-    def __init__(self, config, embedding_weight):
+    def __init__(self, config):
         super().__init__()
         self.dense = nn.Linear(config.hidden_size, config.hidden_size)
         self.activation = nn.GELU()
         self.LayerNorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.decoder = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
-        self.decoder.weight = embedding_weight  # weight tying
-        self.bias = nn.Parameter(torch.zeros(config.vocab_size))
-        self.decoder.bias = self.bias
+        self.decoder = nn.Linear(config.hidden_size, config.vocab_size, bias=True)
 
     def forward(self, hidden_states):
         hidden_states = self.dense(hidden_states)
         hidden_states = self.activation(hidden_states)
         hidden_states = self.LayerNorm(hidden_states)
-        logits = self.decoder(hidden_states) + self.bias
+        logits = self.decoder(hidden_states)
         return logits
 
 

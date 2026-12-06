@@ -94,7 +94,7 @@ class StellaForMaskedLM(PreTrainedModel):
     def __init__(self, config: StellaConfig):
         super().__init__(config)
         self.stella = StellaModel(config)
-        self.lm_head = StellaMLMHead(config, self.stella.get_input_embeddings().weight)
+        self.lm_head = StellaMLMHead(config)
         self.post_init()
 
     def get_input_embeddings(self):

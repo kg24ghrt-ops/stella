@@ -42,8 +42,8 @@ outputs/
 checkpoints/
 runs/
 
-# Local tokenizer / data artifacts
-tokenizer/
+# Local tokenizer / data artifacts (root-level trained tokenizer output only)
+/tokenizer/
 *.json
 
 # Jupyter

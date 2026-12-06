@@ -42,6 +42,7 @@ def test_smoke_training_loss_and_backward():
         seed=42,
         output_dir="/tmp/stella-smoke-test",
         save_steps=50,
+        logging_steps=1,
     )
     trainer = Trainer(args=args, model=model, train_dataset=dataset, data_collator=collator)
 
