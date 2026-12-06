@@ -34,7 +34,7 @@ Transformers, CPU Docker/container training environment.
 - Normalization: Pre-LayerNorm.
 - Vocabulary: configurable, initial target 8,192. Max context: 1,024 tokens.
 - Attention: hybrid local + full bidirectional global. No causal masking.
-- Weight tying: token embedding tied to MLM output head.
+- Weight tying: NOT used; MLM head has its own independent decoder weight.
 - Weights are initialized randomly (no pretrained checkpoint).
 
 ### 2.2 Attention architecture

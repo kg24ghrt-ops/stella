@@ -13,7 +13,7 @@ Input token IDs
       |
       v
 +---------------------------+
-| Token Embeddings (8192 x 192)  |  <- weight tied to MLM head
+| Token Embeddings (8192 x 192)  |  <- independent from MLM head
 | LayerNorm + Dropout             |
 +---------------------------+
       |
@@ -47,7 +47,7 @@ Contextual token embeddings (batch, seq, 192)
       |     Contrastive projection head (L2-normalized)
       |     Classification head
       |
-      +---> MLM head (weight-tied decoder -> vocab logits)
+      +---> MLM head (independent decoder -> vocab logits)
 ```
 
 ## Attention layout
