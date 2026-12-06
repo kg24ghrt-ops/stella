@@ -102,7 +102,13 @@ def main(argv=None) -> int:
         eval_dataset = load_text_dataset(args.validation_path, data_config) if args.validation_path else None
 
     data_collator = (
-        mlm_collator(tokenizer_mask_id=3, pad_id=0, vocab_size=args.vocab_size, mlm_probability=args.mlm_probability)
+        mlm_collator(
+            tokenizer_mask_id=3,
+            pad_id=0,
+            vocab_size=args.vocab_size,
+            mlm_probability=args.mlm_probability,
+            special_token_ids=[1, 2, 4, 5],  # BOS, EOS, CLS, SEP
+        )
         if args.objective == "mlm"
         else None
     )

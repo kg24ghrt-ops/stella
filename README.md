@@ -24,7 +24,7 @@ and classification outputs.
   passes (configurable). Conceptually:
   `Input -> Layer 1 -> [Layer 2..5] x 3 -> Layer 6 -> Output`.
 - Randomly initialized weights (no pretrained checkpoint).
-- ~4.3M trainable parameters (8,192-vocab default); exact count reported by the
+- ~5.42M trainable parameters (8,192-vocab default); exact count reported by the
   benchmark and CI.
 - Hugging Face `PreTrainedModel`-compatible (`save_pretrained` /
   `from_pretrained`).

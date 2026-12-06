@@ -47,17 +47,31 @@ class SyntheticTextDataset(Dataset):
         return {"input_ids": torch.tensor(self.examples[idx], dtype=torch.long)}
 
 
-def mlm_collator(tokenizer_mask_id: int, pad_id: int, vocab_size: int, mlm_probability: float = 0.15):
-    """Dynamic masking collator: masks a configurable fraction of tokens."""
+def mlm_collator(
+    tokenizer_mask_id: int,
+    pad_id: int,
+    vocab_size: int,
+    mlm_probability: float = 0.15,
+    special_token_ids: Optional[List[int]] = None,
+):
+    """Dynamic masking collator: masks a configurable fraction of tokens.
+
+    Protects padding, the mask token, and all other special tokens (CLS, BOS,
+    EOS, SEP) from being masked so their identities are preserved.
+    """
 
     def collate(features: List[Dict]) -> Dict[str, torch.Tensor]:
         input_ids = torch.stack([f["input_ids"] for f in features])
         labels = input_ids.clone()
         batch, seq_len = input_ids.shape
 
-        # Probability matrix; exclude padding and special tokens from masking.
+        # Probability matrix; exclude padding, the mask token, and all other
+        # special tokens from masking.
         probability_matrix = torch.full((batch, seq_len), mlm_probability)
         special_mask = (input_ids == pad_id) | (input_ids == tokenizer_mask_id)
+        if special_token_ids:
+            for tid in special_token_ids:
+                special_mask = special_mask | (input_ids == tid)
         probability_matrix.masked_fill_(special_mask, 0.0)
 
         masked_indices = torch.bernoulli(probability_matrix).bool()

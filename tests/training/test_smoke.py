@@ -30,7 +30,9 @@ def test_smoke_training_loss_and_backward():
     )
     model = StellaForMaskedLM(config)
     dataset = SyntheticTextDataset(num_examples=32, seq_length=16, vocab_size=256, seed=42)
-    collator = mlm_collator(tokenizer_mask_id=3, pad_id=0, vocab_size=256, mlm_probability=0.15)
+    collator = mlm_collator(
+        tokenizer_mask_id=3, pad_id=0, vocab_size=256, mlm_probability=0.15, special_token_ids=[1, 2, 4, 5]
+    )
 
     args = StellaTrainingArguments(
         objective="mlm",
@@ -79,7 +81,9 @@ def test_checkpoint_save_and_reload():
     )
     model = StellaForMaskedLM(config)
     dataset = SyntheticTextDataset(num_examples=16, seq_length=8, vocab_size=256, seed=42)
-    collator = mlm_collator(tokenizer_mask_id=3, pad_id=0, vocab_size=256, mlm_probability=0.15)
+    collator = mlm_collator(
+        tokenizer_mask_id=3, pad_id=0, vocab_size=256, mlm_probability=0.15, special_token_ids=[1, 2, 4, 5]
+    )
 
     args = StellaTrainingArguments(
         objective="mlm",

@@ -32,7 +32,7 @@ class StellaConfig(PretrainedConfig):
         mask_token_id=3,
         cls_token_id=4,
         sep_token_id=5,
-        tie_word_embeddings=True,
+        tie_word_embeddings=False,
         projection_dim=192,
         contrastive_temperature=0.05,
         classifier_dropout=0.1,
