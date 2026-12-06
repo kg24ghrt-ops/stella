@@ -51,10 +51,13 @@ def test_model_serialization_deserialization():
         loaded.eval()
         with torch.no_grad():
             out = loaded(input_ids=input_ids).logits
+            out_again = loaded(input_ids=input_ids).logits
 
     assert out.shape == ref.shape
     assert torch.isfinite(ref).all()
     assert torch.isfinite(out).all()
+    # Loaded model must be deterministic across runs.
+    assert torch.equal(out, out_again)
     # Reloaded weights must reproduce the original output numerically
     # (allowing small SDPA kernel variance on CPU).
     assert torch.allclose(ref, out, rtol=1e-3, atol=1e-4)
