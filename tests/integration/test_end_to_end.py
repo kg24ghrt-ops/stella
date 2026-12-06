@@ -41,6 +41,7 @@ def test_model_serialization_deserialization():
     )
     model = StellaForMaskedLM(config)
     input_ids = torch.randint(0, 256, (1, 8))
+    model.eval()
     with torch.no_grad():
         ref = model(input_ids=input_ids).logits
 

@@ -19,12 +19,11 @@ def _load_tokenizers():
     """Lazily import the `tokenizers` library so the package can be imported
     even when the optional heavy dependency is not installed at import time."""
     from tokenizers import Tokenizer
-    from tokenizers.decoders import WordLevel as WordLevelDecoder
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import Whitespace
     from tokenizers.trainers import WordLevelTrainer
 
-    return Tokenizer, WordLevel, WordLevelDecoder, Whitespace, WordLevelTrainer
+    return Tokenizer, WordLevel, Whitespace, WordLevelTrainer
 
 
 DEFAULT_SPECIAL_TOKENS = ["[PAD]", "[BOS]", "[EOS]", "[MASK]", "[CLS]", "[SEP]", "[UNK]"]
@@ -65,11 +64,10 @@ class StellaTokenizer:
     ) -> None:
         """Train a WordLevel tokenizer from an iterator of text strings."""
         vocab_size = vocab_size or self.config.vocab_size
-        Tokenizer, WordLevel, WordLevelDecoder, Whitespace, WordLevelTrainer = _load_tokenizers()
+        Tokenizer, WordLevel, Whitespace, WordLevelTrainer = _load_tokenizers()
 
         tokenizer = Tokenizer(WordLevel(unk_token=self.config.unk_token))
         tokenizer.pre_tokenizer = Whitespace()
-        tokenizer.decoder = WordLevelDecoder()
 
         trainer = WordLevelTrainer(
             vocab_size=vocab_size,
