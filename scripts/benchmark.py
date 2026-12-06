@@ -18,10 +18,7 @@ import torch
 
 from stella.config import StellaConfig
 from stella.model.model import StellaForMaskedLM
-
-
-def count_parameters(model) -> int:
-    return sum(p.numel() for p in model.parameters() if p.requires_grad)
+from stella.utils import count_parameters
 
 
 def benchmark_forward_backward(model, input_ids, attention_mask, num_passes, device, backward=True):
@@ -37,13 +34,10 @@ def benchmark_forward_backward(model, input_ids, attention_mask, num_passes, dev
             out.loss.backward()
             model.zero_grad(set_to_none=True)
 
-    pass  # no-op on CPU if device.type == "cuda" else None
-
     start = time.perf_counter()
     out = model(input_ids=input_ids, attention_mask=attention_mask, labels=labels, num_passes=num_passes)
     if backward:
         out.loss.backward()
-    pass  # no-op on CPU if device.type == "cuda" else None
     elapsed = time.perf_counter() - start
 
     tokens = input_ids.numel()
@@ -81,7 +75,7 @@ def main(argv=None) -> int:
     model = StellaForMaskedLM(config)
     init_time = time.perf_counter() - t0
     param_count = count_parameters(model)
-    print(f"Parameters: {param_count:,}  ({param_count/1e6:.2f}M)")
+    print(f"Parameters: {param_count:,}  ({param_count / 1e6:.2f}M)")
     print(f"Init time: {init_time:.4f}s")
     print(f"Device: {device}")
 
@@ -95,7 +89,7 @@ def main(argv=None) -> int:
             )
             print(
                 f"seq={seq_len:4d} batch={args.batch_size} tokens={tokens:6d} "
-                f"time={elapsed*1000:6.2f}ms tok/s={tokens/elapsed:,.0f} loss={loss:.4f}"
+                f"time={elapsed * 1000:6.2f}ms tok/s={tokens / elapsed:,.0f} loss={loss:.4f}"
             )
 
     # Sentence embedding throughput
@@ -108,10 +102,11 @@ def main(argv=None) -> int:
         for _ in range(10):
             with torch.no_grad():
                 model.stella(input_ids=input_ids, attention_mask=attention_mask, num_passes=3)
-        pass  # no-op on CPU if device.type == "cuda" else None
         elapsed = time.perf_counter() - t0
-        print(f"seq={seq_len:4d} sentences={args.batch_size*10} time={elapsed:.3f}s "
-              f"sents/s={args.batch_size*10/elapsed:,.1f}")
+        print(
+            f"seq={seq_len:4d} sentences={args.batch_size * 10} time={elapsed:.3f}s "
+            f"sents/s={args.batch_size * 10 / elapsed:,.1f}"
+        )
 
     return 0
 
