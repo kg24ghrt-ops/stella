@@ -1,6 +1,5 @@
 """Stella M1 Transformer encoder with recurrent depth."""
 
-import torch
 import torch.nn as nn
 import torch.nn.functional as F
 

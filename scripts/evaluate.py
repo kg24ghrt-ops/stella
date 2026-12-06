@@ -11,7 +11,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import torch
 
 from stella.inference import StellaInferenceAPI
-from stella.model.model import StellaForMaskedLM
 
 
 def main(argv=None) -> int:

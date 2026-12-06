@@ -11,13 +11,11 @@ from typing import List, Optional, Union
 
 import torch
 
-from ..config import StellaConfig
-from ..tokenizer import StellaTokenizer
 from ..model.model import (
-    StellaForContrastive,
     StellaForMaskedLM,
     StellaForSequenceClassification,
 )
+from ..tokenizer import StellaTokenizer
 
 
 class StellaInferenceAPI:

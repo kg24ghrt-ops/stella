@@ -5,17 +5,16 @@ attention masking, RoPE behavior, recurrent weight sharing, gradient
 propagation, MLM and contrastive heads, and sentence embeddings.
 """
 
-import pytest
 import torch
 
 from stella.config import StellaConfig
 from stella.model import (
     StellaForContrastive,
     StellaForMaskedLM,
-    StellaModel,
     StellaForSequenceClassification,
+    StellaModel,
 )
-from stella.model.encoder import StellaEncoder, StellaRecurrentBlock, StellaLayer
+from stella.model.encoder import StellaEncoder, StellaRecurrentBlock
 from stella.utils import count_parameters, parameter_table
 
 
@@ -156,7 +155,7 @@ def test_padding_excluded_from_attention():
     mask = torch.ones(batch, seq, dtype=torch.bool)
     mask[:, -4:] = False  # pad last 4 tokens
     out_full = encoder(hidden, attention_mask=mask)
-    out_no_mask = encoder(hidden, attention_mask=torch.ones_like(mask))
+    encoder(hidden, attention_mask=torch.ones_like(mask))
     # Padding positions should still produce finite outputs (not crash).
     assert torch.isfinite(out_full).all()
 
@@ -194,7 +193,6 @@ def test_no_parameter_duplication_in_state_dict():
     sd = model.state_dict()
     # Recurrent block layers appear once, not 3x.
     recurrent_keys = [k for k in sd if "recurrent_block.layers" in k]
-    expected_layer_keys = 4  # layers 2,3,4,5 each have attention+ffn+ln keys
     # Count distinct layer prefixes.
     layer_prefixes = set(".".join(k.split(".")[:5]) for k in recurrent_keys)
     assert len(layer_prefixes) == 4, layer_prefixes

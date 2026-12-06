@@ -11,8 +11,8 @@ from __future__ import annotations
 import csv
 import hashlib
 import os
-from dataclasses import dataclass, field
-from typing import Iterable, Iterator, List, Optional, Sequence, Tuple
+from dataclasses import dataclass
+from typing import Iterator, List, Optional, Sequence
 
 
 class DatasetError(ValueError):
@@ -144,7 +144,7 @@ def load_sentence_pair_dataset(
                 except ValueError:
                     if config.skip_invalid:
                         continue
-                    raise DatasetError(f"Invalid label (not int) in row: {row}")
+                    raise DatasetError(f"Invalid label (not int) in row: {row}") from None
             ex_id = row.get("id") or _example_id(text_a + "\x00" + text_b)
             if ex_id in seen_ids:
                 if config.skip_invalid:

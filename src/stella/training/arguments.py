@@ -7,7 +7,7 @@ mode is provided for automated CI tests; real training is launched manually.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 
 

@@ -3,8 +3,8 @@
 import torch
 
 from stella.config import StellaConfig
-from stella.model.model import StellaForMaskedLM, StellaForSequenceClassification
 from stella.inference import StellaInferenceAPI
+from stella.model.model import StellaForMaskedLM, StellaForSequenceClassification
 
 
 def _small_config(**kwargs):

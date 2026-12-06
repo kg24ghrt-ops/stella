@@ -2,20 +2,20 @@
 
 from .config import StellaConfig
 from .model.model import (
-    StellaModel,
-    StellaForMaskedLM,
     StellaForContrastive,
+    StellaForMaskedLM,
     StellaForSequenceClassification,
     StellaForSentencePairClassification,
+    StellaModel,
 )
 
 __version__ = "0.1.0"
 
 __all__ = [
     "StellaConfig",
-    "StellaModel",
-    "StellaForMaskedLM",
     "StellaForContrastive",
+    "StellaForMaskedLM",
     "StellaForSequenceClassification",
     "StellaForSentencePairClassification",
+    "StellaModel",
 ]

@@ -13,8 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from stella.data.dataset import DataConfig, load_sentence_pair_dataset, load_text_dataset
-from stella.model.model import StellaForMaskedLM
+from stella.data.dataset import DataConfig, load_text_dataset
 from stella.training import (
     StellaTrainingArguments,
     SyntheticTextDataset,

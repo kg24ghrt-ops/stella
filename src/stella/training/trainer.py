@@ -7,20 +7,18 @@ for CI; real training is launched manually with local datasets.
 
 from __future__ import annotations
 
-import math
 import os
 import random
 import shutil
 import tempfile
 from dataclasses import asdict
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional
 
 import numpy as np
 import torch
 from torch.utils.data import DataLoader, Dataset
 
 from ..config import StellaConfig
-from ..data.dataset import DataConfig, load_sentence_pair_dataset, load_text_dataset
 from ..model.model import (
     StellaForContrastive,
     StellaForMaskedLM,

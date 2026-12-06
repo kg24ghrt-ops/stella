@@ -1,7 +1,6 @@
 """Stella M1 models built on Hugging Face PreTrainedModel for checkpoint HF compatibility."""
 
-from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Optional
 
 import torch
 import torch.nn as nn
@@ -9,14 +8,17 @@ from transformers import PreTrainedModel
 from transformers.modeling_outputs import BaseModelOutputWithPooling
 
 from .config import StellaConfig
-from .encoder import StellaEncoder
 from .embeddings import StellaEmbeddings
-from .heads import StellaMLMHead, StellaContrastiveHead, StellaClassificationHead
+from .encoder import StellaEncoder
+from .heads import (
+    StellaClassificationHead,
+    StellaContrastiveHead,
+    StellaMLMHead,
+)
 from .outputs import (
-    StellaEncoderOutput,
-    StellaMaskedLMOutput,
-    StellaContrastiveOutput,
     StellaClassificationOutput,
+    StellaContrastiveOutput,
+    StellaMaskedLMOutput,
 )
 
 

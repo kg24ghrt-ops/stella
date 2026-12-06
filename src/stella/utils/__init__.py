@@ -1,7 +1,5 @@
 """Stella M1 utilities."""
 
-from typing import Iterable
-
 import torch
 
 

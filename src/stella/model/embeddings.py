@@ -1,6 +1,5 @@
 """Token embeddings and Rotary Position Embeddings (RoPE)."""
 
-import math
 import torch
 import torch.nn as nn
 
