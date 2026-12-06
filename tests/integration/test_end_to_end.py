@@ -54,7 +54,8 @@ def test_model_serialization_deserialization():
 
     assert out.shape == ref.shape
     assert torch.isfinite(ref).all()
-    assert out.shape == ref.shape  # loaded model preserves output shape
+    assert torch.isfinite(out).all()
+    assert torch.allclose(ref, out, rtol=1e-5, atol=1e-6)
 
 
 def test_cpu_only_execution():

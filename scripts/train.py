@@ -78,9 +78,28 @@ def main(argv=None) -> int:
 
     set_seed(args.seed)
 
+    # Resolve vocab size from the loaded tokenizer for real-data training so
+    # the model embedding table matches the tokenizer vocabulary exactly.
+    # Random MLM replacement tokens would otherwise exceed the embedding vocab.
+    tokenizer = None
+    if args.synthetic:
+        vocab_size = args.vocab_size
+    else:
+        if not args.train_path:
+            print("Error: --train-path required unless --synthetic is set.", file=sys.stderr)
+            return 2
+        tokenizer = _load_tokenizer(args)
+        vocab_size = tokenizer.vocab_size
+        if args.vocab_size != vocab_size:
+            print(
+                f"Error: --vocab-size ({args.vocab_size}) does not match tokenizer vocabulary size ({vocab_size}).",
+                file=sys.stderr,
+            )
+            return 2
+
     training_args = StellaTrainingArguments(
         objective=args.objective,
-        vocab_size=args.vocab_size,
+        vocab_size=vocab_size,
         hidden_size=args.hidden_size,
         num_hidden_layers=args.num_layers,
         num_attention_heads=args.num_heads,
@@ -130,10 +149,7 @@ def main(argv=None) -> int:
             else None
         )
     else:
-        if not args.train_path:
-            print("Error: --train-path required unless --synthetic is set.", file=sys.stderr)
-            return 2
-        tokenizer = _load_tokenizer(args)
+        # tokenizer loaded above; vocab_size already resolved to tokenizer.vocab_size
         data_config = DataConfig(train_path=args.train_path, validation_path=args.validation_path)
 
         if args.objective == "mlm":
@@ -146,7 +162,7 @@ def main(argv=None) -> int:
             data_collator = mlm_collator(
                 tokenizer_mask_id=tokenizer.mask_token_id,
                 pad_id=tokenizer.pad_token_id,
-                vocab_size=args.vocab_size,
+                vocab_size=vocab_size,
                 mlm_probability=args.mlm_probability,
                 special_token_ids=[
                     tokenizer.bos_token_id,
