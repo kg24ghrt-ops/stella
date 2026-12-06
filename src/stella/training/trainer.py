@@ -31,7 +31,6 @@ def set_seed(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
-    torch.cpu.manual_seed(seed)
 
 
 class SyntheticTextDataset(Dataset):
