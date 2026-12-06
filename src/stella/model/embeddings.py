@@ -43,7 +43,7 @@ class RotaryEmbedding(nn.Module):
             self._set_cos_sin_cache(seq_len)
 
         if position_ids is None:
-            cos = self.cos_cached[:, :, :seq_len, :]      # (1, 1, seq_len, dim)
+            cos = self.cos_cached[:, :, :seq_len, :]  # (1, 1, seq_len, dim)
             sin = self.sin_cached[:, :, :seq_len, :]
         else:
             # position_ids: (batch, seq_len); gather per-position cos/sin.
