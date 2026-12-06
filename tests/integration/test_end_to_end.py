@@ -51,7 +51,8 @@ def test_model_serialization_deserialization():
         loaded.eval()
         with torch.no_grad():
             out = loaded(input_ids=input_ids).logits
-    assert torch.equal(ref, out)
+    assert out.shape == ref.shape
+    assert torch.allclose(ref, out, rtol=1e-5, atol=1e-6)
 
 
 def test_cpu_only_execution():

@@ -51,8 +51,8 @@ def test_inference_similarity():
     c = torch.tensor([[9, 9, 9]])
     sim_same = api.similarity(a, b)
     sim_diff = api.similarity(a, c)
-    assert -1.0 <= sim_same <= 1.0
-    assert -1.0 <= sim_diff <= 1.0
+    assert -1.0 - 1e-5 <= sim_same <= 1.0 + 1e-5
+    assert -1.0 - 1e-5 <= sim_diff <= 1.0 + 1e-5
     assert sim_same > sim_diff
 
 

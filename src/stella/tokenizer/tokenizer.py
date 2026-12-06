@@ -138,7 +138,7 @@ class StellaTokenizer:
             cfg = json.load(f)
         config = StellaTokenizerConfig(**cfg)
 
-        Tokenizer, _, _, _, _ = _load_tokenizers()
+        Tokenizer, _, _, _ = _load_tokenizers()
         tokenizer = Tokenizer.from_file(os.path.join(directory, "tokenizer.json"))
         instance = cls(config)
         instance._tokenizer = tokenizer
