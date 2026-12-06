@@ -7,11 +7,12 @@ import torch
 from stella.config import StellaConfig
 from stella.inference import StellaInferenceAPI
 from stella.model import StellaForMaskedLM, StellaModel
-from stella.tokenizer import StellaTokenizer, StellaTokenizerConfig
 from stella.utils import count_parameters
 
 
 def test_tokenizer_save_and_load():
+    from stella.tokenizer import StellaTokenizer, StellaTokenizerConfig
+
     config = StellaTokenizerConfig(vocab_size=200)
     tokenizer = StellaTokenizer(config)
     tokenizer.train_from_iterator(["hello world", "foo bar baz", "hello foo"], vocab_size=200)
