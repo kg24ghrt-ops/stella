@@ -19,13 +19,12 @@ def _load_tokenizers():
     """Lazily import the `tokenizers` library so the package can be imported
     even when the optional heavy dependency is not installed at import time."""
     from tokenizers import Tokenizer
-    from tokenizers.decoders import WordLevel as WordLevelDecoder
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import Whitespace
     from tokenizers.processors import TemplateProcessing
     from tokenizers.trainers import WordLevelTrainer
 
-    return Tokenizer, WordLevel, WordLevelDecoder, Whitespace, WordLevelTrainer, TemplateProcessing
+    return Tokenizer, WordLevel, Whitespace, WordLevelTrainer, TemplateProcessing
 
 
 DEFAULT_SPECIAL_TOKENS = ["[PAD]", "[BOS]", "[EOS]", "[MASK]", "[CLS]", "[SEP]", "[UNK]"]
@@ -63,7 +62,7 @@ class StellaTokenizer:
         Single:  [CLS] $A [SEP]
         Pair:    [CLS] $A [SEP] [CLS] $B [SEP]
         """
-        _, _, _, _, _, TemplateProcessing = _load_tokenizers()
+        _, _, _, _, TemplateProcessing = _load_tokenizers()
 
         cls_id = tokenizer.token_to_id(self.config.cls_token)
         sep_id = tokenizer.token_to_id(self.config.sep_token)
@@ -86,7 +85,6 @@ class StellaTokenizer:
         (
             Tokenizer,
             WordLevel,
-            WordLevelDecoder,
             Whitespace,
             WordLevelTrainer,
             TemplateProcessing,
@@ -166,7 +164,7 @@ class StellaTokenizer:
             cfg = json.load(f)
         config = StellaTokenizerConfig(**cfg)
 
-        Tokenizer, _, _, _, _, _ = _load_tokenizers()
+        Tokenizer, _, _, _, _ = _load_tokenizers()
         tokenizer = Tokenizer.from_file(os.path.join(directory, "tokenizer.json"))
         instance = cls(config)
         instance._configure_post_processor(tokenizer)
