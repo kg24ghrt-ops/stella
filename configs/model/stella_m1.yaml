@@ -1,0 +1,26 @@
+# Stella M1 model configuration (reference values).
+# These map to StellaConfig fields; load and pass kwargs to StellaConfig(**values).
+
+vocab_size: 8192
+hidden_size: 192
+num_hidden_layers: 6
+num_attention_heads: 6
+head_dim: 32
+intermediate_size: 384
+hidden_activation: gelu
+max_position_embeddings: 1024
+local_attention_window: 128
+global_attention_layers: [3, 6]
+num_recurrent_passes: 3
+layer_norm_eps: 0.000000000001
+initializer_range: 0.02
+pad_token_id: 0
+bos_token_id: 1
+eos_token_id: 2
+mask_token_id: 3
+cls_token_id: 4
+sep_token_id: 5
+tie_word_embeddings: true
+projection_dim: 192
+contrastive_temperature: 0.05
+classifier_dropout: 0.1

@@ -1,0 +1,53 @@
+# Byte-compiled / optimized
+__pycache__/
+*.py[cod]
+*$py.class
+
+# C extensions
+*.so
+
+# Distribution / packaging
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+*.egg-info/
+*.egg
+.installed.cfg
+*.egg
+
+# Installer logs
+pip-log.txt
+pip-delete-this-directory.txt
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+
+# PyTorch / transformers
+*.bin
+*.safetensors
+outputs/
+checkpoints/
+runs/
+
+# Local tokenizer / data artifacts
+tokenizer/
+*.json
+
+# Jupyter
+.ipynb_checkpoints/
+
+# mypy
+.mypy_cache/

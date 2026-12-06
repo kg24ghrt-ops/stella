@@ -1,0 +1,45 @@
+name: Performance Benchmark (CPU)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true  # timing must not block commits
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers tokenizers
+
+      - name: Run CPU benchmark
+        id: bench
+        run: python scripts/benchmark.py --seq-lengths 32 64 128 --num-passes 1 2 3 > benchmark_output.txt 2>&1 || true
+
+      - name: Show benchmark output
+        run: cat benchmark_output.txt
+
+      - name: Upload benchmark artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cpu-benchmark
+          path: benchmark_output.txt
+          retention-days: 7

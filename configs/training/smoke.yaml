@@ -1,0 +1,32 @@
+# Stella M1 training configuration (CPU smoke-test reference).
+# Maps to StellaTrainingArguments fields.
+
+objective: mlm
+vocab_size: 8192
+hidden_size: 192
+num_hidden_layers: 6
+num_attention_heads: 6
+head_dim: 32
+intermediate_size: 384
+max_position_embeddings: 128
+local_attention_window: 128
+global_attention_layers: [3, 6]
+num_recurrent_passes: 3
+mlm_probability: 0.15
+contrastive_temperature: 0.05
+num_labels: 2
+learning_rate: 0.00005
+weight_decay: 0.01
+warmup_steps: 10
+max_steps: 20
+gradient_accumulation_steps: 1
+max_grad_norm: 1.0
+per_device_train_batch_size: 4
+per_device_eval_batch_size: 4
+max_seq_length: 32
+seed: 42
+output_dir: ./outputs
+logging_steps: 5
+save_steps: 10
+save_total_limit: 2
+no_cuda: true

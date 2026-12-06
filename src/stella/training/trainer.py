@@ -1,0 +1,314 @@
+"""Stella M1 training loop.
+
+CPU-only, interrupt-safe checkpoints, reproducible seeds, gradient accumulation
+and clipping, AdamW + warmup scheduler. Synthetic-data smoke mode is provided
+for CI; real training is launched manually with local datasets.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import random
+import shutil
+import tempfile
+from dataclasses import asdict
+from typing import Callable, Dict, List, Optional, Tuple
+
+import numpy as np
+import torch
+from torch.utils.data import DataLoader, Dataset
+
+from ..config import StellaConfig
+from ..data.dataset import DataConfig, load_sentence_pair_dataset, load_text_dataset
+from ..model.model import (
+    StellaForContrastive,
+    StellaForMaskedLM,
+    StellaForSequenceClassification,
+)
+from .arguments import StellaTrainingArguments
+
+
+def set_seed(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cpu.manual_seed(seed)
+
+
+class SyntheticTextDataset(Dataset):
+    """Deterministic synthetic text dataset for CI smoke tests."""
+
+    def __init__(self, num_examples: int = 256, seq_length: int = 32, vocab_size: int = 8192, seed: int = 42):
+        rng = random.Random(seed)
+        self.examples = [
+            [rng.randrange(vocab_size) for _ in range(seq_length)] for _ in range(num_examples)
+        ]
+
+    def __len__(self):
+        return len(self.examples)
+
+    def __getitem__(self, idx):
+        return {"input_ids": torch.tensor(self.examples[idx], dtype=torch.long)}
+
+
+def mlm_collator(tokenizer_mask_id: int, pad_id: int, vocab_size: int, mlm_probability: float = 0.15):
+    """Dynamic masking collator: masks a configurable fraction of tokens."""
+
+    def collate(features: List[Dict]) -> Dict[str, torch.Tensor]:
+        input_ids = torch.stack([f["input_ids"] for f in features])
+        labels = input_ids.clone()
+        batch, seq_len = input_ids.shape
+
+        # Probability matrix; exclude padding and special tokens from masking.
+        probability_matrix = torch.full((batch, seq_len), mlm_probability)
+        special_mask = (input_ids == pad_id) | (input_ids == tokenizer_mask_id)
+        probability_matrix.masked_fill_(special_mask, 0.0)
+
+        masked_indices = torch.bernoulli(probability_matrix).bool()
+        labels[~masked_indices] = -100  # ignore unmasked positions in CE loss
+
+        # 80% mask, 10% random, 10% keep (standard MLM corruption).
+        input_ids = input_ids.clone()
+        indices_replaced = torch.bernoulli(torch.full((batch, seq_len), 0.8)).bool() & masked_indices
+        input_ids[indices_replaced] = tokenizer_mask_id
+
+        indices_random = torch.bernoulli(torch.full((batch, seq_len), 0.5)).bool() & masked_indices & ~indices_replaced
+        random_words = torch.randint(vocab_size, (batch, seq_len), dtype=torch.long)
+        input_ids[indices_random] = random_words[indices_random]
+
+        return {"input_ids": input_ids, "labels": labels}
+
+    return collate
+
+
+def get_linear_schedule_with_warmup(optimizer, num_warmup_steps, num_training_steps, last_epoch=-1):
+    def lr_lambda(current_step):
+        if current_step < num_warmup_steps:
+            return max(1e-7, float(current_step) / float(max(1, num_warmup_steps)))
+        return max(
+            0.0,
+            float(num_training_steps - current_step) / float(max(1, num_training_steps - num_warmup_steps)),
+        )
+
+    return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda, last_epoch)
+
+
+class Trainer:
+    def __init__(
+        self,
+        args: StellaTrainingArguments,
+        model=None,
+        train_dataset: Optional[Dataset] = None,
+        eval_dataset: Optional[Dataset] = None,
+        data_collator: Optional[Callable] = None,
+    ):
+        self.args = args
+        set_seed(args.seed)
+        self.device = torch.device("cpu")
+
+        if model is None:
+            model = self._build_model()
+        self.model = model.to(self.device)
+
+        self.train_dataset = train_dataset
+        self.eval_dataset = eval_dataset
+        self.data_collator = data_collator
+
+        self.optimizer = self._build_optimizer()
+        self.scheduler = self._build_scheduler()
+        self.global_step = 0
+        self.epoch = 0
+        self.history: List[Dict] = []
+
+        if args.resume_from_checkpoint:
+            self.load_checkpoint(args.resume_from_checkpoint)
+    def _build_model(self):
+        config = StellaConfig(
+            vocab_size=self.args.vocab_size,
+            hidden_size=self.args.hidden_size,
+            num_hidden_layers=self.args.num_hidden_layers,
+            num_attention_heads=self.args.num_attention_heads,
+            head_dim=self.args.head_dim,
+            intermediate_size=self.args.intermediate_size,
+            max_position_embeddings=self.args.max_position_embeddings,
+            local_attention_window=self.args.local_attention_window,
+            global_attention_layers=self.args.global_attention_layers,
+            num_recurrent_passes=self.args.num_recurrent_passes,
+            pad_token_id=0,
+            mask_token_id=3,
+            classifier_dropout=0.1,
+        )
+        if self.args.objective == "mlm":
+            return StellaForMaskedLM(config)
+        if self.args.objective == "contrastive":
+            return StellaForContrastive(config)
+        if self.args.objective == "classification":
+            return StellaForSequenceClassification(config, num_labels=self.args.num_labels)
+        raise ValueError(f"Unsupported objective: {self.args.objective}")
+
+    def _build_optimizer(self):
+        return torch.optim.AdamW(
+            self.model.parameters(),
+            lr=self.args.learning_rate,
+            betas=(self.args.beta1, self.args.beta2),
+            eps=self.args.epsilon,
+            weight_decay=self.args.weight_decay,
+        )
+
+    def _build_scheduler(self):
+        num_training_steps = self.args.max_steps
+        if self.args.lr_scheduler_type == "linear":
+            return get_linear_schedule_with_warmup(
+                self.optimizer, self.args.warmup_steps, num_training_steps
+            )
+        return None
+
+    # ------------------------------------------------------------------ checkpoint (interrupt-safe)
+    def _checkpoint_dir(self, step: int) -> str:
+        return os.path.join(self.args.output_dir, f"checkpoint-{step}")
+
+    def save_checkpoint(self, step: Optional[int] = None) -> str:
+        step = self.global_step if step is None else step
+        target_dir = self._checkpoint_dir(step)
+        tmp_dir = tempfile.mkdtemp(prefix="stella-ckpt-tmp-", dir=self.args.output_dir)
+        try:
+            self.model.save_pretrained(tmp_dir)
+            self.args.output_dir and self._save_json(
+                os.path.join(tmp_dir, "training_args.json"), asdict(self.args)
+            )
+            state = {
+                "global_step": self.global_step,
+                "epoch": self.epoch,
+                "optimizer": self.optimizer.state_dict(),
+                "scheduler": self.scheduler.state_dict() if self.scheduler else None,
+                "history": self.history,
+            }
+            torch.save(state, os.path.join(tmp_dir, "trainer_state.pt"))
+            # Atomic rename: only visible once fully written.
+            if os.path.exists(target_dir):
+                shutil.rmtree(target_dir)
+            os.rename(tmp_dir, target_dir)
+        finally:
+            if os.path.exists(tmp_dir):
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+        self._rotate_checkpoints()
+        return target_dir
+
+    def _save_json(self, path, obj):
+        import json
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(obj, f, indent=2, default=str)
+
+    def load_checkpoint(self, path: str) -> None:
+        if not os.path.isdir(path):
+            raise FileNotFoundError(f"Checkpoint not found: {path}")
+        self.model = self.model.__class__.from_pretrained(path)
+        self.model.to(self.device)
+        # Rebuild optimizer/scheduler so they reference the loaded model's params.
+        self.optimizer = self._build_optimizer()
+        self.scheduler = self._build_scheduler()
+        trainer_state = torch.load(os.path.join(path, "trainer_state.pt"), map_location="cpu")
+        self.global_step = trainer_state.get("global_step", 0)
+        self.epoch = trainer_state.get("epoch", 0)
+        self.history = trainer_state.get("history", [])
+        self.optimizer.load_state_dict(trainer_state["optimizer"])
+        if self.scheduler and trainer_state.get("scheduler"):
+            self.scheduler.load_state_dict(trainer_state["scheduler"])
+
+    def _rotate_checkpoints(self):
+        limit = self.args.save_total_limit
+        if limit is None or limit <= 0:
+            return
+        checkpoints = []
+        for name in os.listdir(self.args.output_dir):
+            full = os.path.join(self.args.output_dir, name)
+            if name.startswith("checkpoint-") and os.path.isdir(full):
+                try:
+                    step = int(name.split("-")[1])
+                except ValueError:
+                    continue
+                checkpoints.append((step, full))
+        checkpoints.sort()
+        while len(checkpoints) > limit:
+            _, old_dir = checkpoints.pop(0)
+            shutil.rmtree(old_dir, ignore_errors=True)
+
+    # ------------------------------------------------------------------ train / eval
+    def train(self) -> Dict:
+        train_dataloader = DataLoader(
+            self.train_dataset,
+            batch_size=self.args.per_device_train_batch_size,
+            shuffle=True,
+            collate_fn=self.data_collator,
+            num_workers=self.args.dataloader_num_workers,
+        )
+
+        self.model.train()
+        total_loss = 0.0
+        steps_in_epoch = 0
+
+        while self.global_step < self.args.max_steps:
+            for step, batch in enumerate(train_dataloader):
+                batch = {k: v.to(self.device) for k, v in batch.items()}
+                outputs = self.model(**batch, num_passes=self.args.num_recurrent_passes)
+                loss = outputs.loss
+                if loss is None:
+                    raise ValueError("Model did not return a loss; labels may be missing.")
+                loss = loss / self.args.gradient_accumulation_steps
+                loss.backward()
+
+                total_loss += loss.detach().item()
+                steps_in_epoch += 1
+
+                if (step + 1) % self.args.gradient_accumulation_steps == 0:
+                    if self.args.max_grad_norm is not None:
+                        torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.args.max_grad_norm)
+                    self.optimizer.step()
+                    if self.scheduler:
+                        self.scheduler.step()
+                    self.optimizer.zero_grad()
+                    self.global_step += 1
+
+                    if self.global_step % self.args.logging_steps == 0:
+                        avg_loss = total_loss / max(1, steps_in_epoch)
+                        self.history.append(
+                            {"step": self.global_step, "loss": avg_loss, "lr": self._current_lr()}
+                        )
+                        total_loss = 0.0
+                        steps_in_epoch = 0
+
+                    if self.global_step % self.args.save_steps == 0:
+                        self.save_checkpoint()
+
+                    if self.global_step >= self.args.max_steps:
+                        break
+            self.epoch += 1
+
+        return {"global_step": self.global_step, "epoch": self.epoch, "history": self.history}
+
+    def _current_lr(self):
+        if self.scheduler:
+            return self.scheduler.get_last_lr()[0]
+        return self.args.learning_rate
+
+    def evaluate(self) -> Dict:
+        if self.eval_dataset is None:
+            return {}
+        eval_dataloader = DataLoader(
+            self.eval_dataset,
+            batch_size=self.args.per_device_eval_batch_size,
+            shuffle=False,
+            collate_fn=self.data_collator,
+        )
+        self.model.eval()
+        total_loss = 0.0
+        count = 0
+        with torch.no_grad():
+            for batch in eval_dataloader:
+                batch = {k: v.to(self.device) for k, v in batch.items()}
+                outputs = self.model(**batch, num_passes=self.args.num_recurrent_passes)
+                if outputs.loss is not None:
+                    total_loss += outputs.loss.detach().item()
+                    count += 1
+        return {"eval_loss": total_loss / max(1, count)}
