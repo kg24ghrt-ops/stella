@@ -131,9 +131,9 @@ def test_local_attention_mask_excludes_out_of_window():
     batch, seq = 1, 40
     input_ids = torch.randint(0, cfg.vocab_size, (batch, seq))
     attention_mask = torch.ones(batch, seq, dtype=torch.bool)
-    layer = model.stella.encoder.recurrent_block.layers[0]  # layer 2 (local)
+    layer = model.encoder.recurrent_block.layers[0]  # layer 2 (local)
     assert not layer.attention.is_global
-    hidden = model.stella.embeddings(input_ids)
+    hidden = model.embeddings(input_ids)
     out = layer(hidden, attention_mask=attention_mask)
     assert out.shape == (batch, seq, cfg.hidden_size)
 
@@ -142,9 +142,9 @@ def test_global_attention_layers():
     cfg = tiny_config(global_attention_layers=(3, 6))
     model = StellaModel(cfg)
     # layer_idx 2 -> logical 3 global; layer_idx 5 -> logical 6 global
-    assert model.stella.encoder.recurrent_block.layers[1].attention.is_global  # logical 3
-    assert not model.stella.encoder.recurrent_block.layers[0].attention.is_global  # logical 2
-    assert model.stella.encoder.layer6.attention.is_global  # logical 6
+    assert model.encoder.recurrent_block.layers[1].attention.is_global  # logical 3
+    assert not model.encoder.recurrent_block.layers[0].attention.is_global  # logical 2
+    assert model.encoder.layer6.attention.is_global  # logical 6
 
 
 def test_padding_excluded_from_attention():

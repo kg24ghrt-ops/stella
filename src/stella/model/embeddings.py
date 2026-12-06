@@ -43,16 +43,18 @@ class RotaryEmbedding(nn.Module):
             self._set_cos_sin_cache(seq_len)
 
         if position_ids is None:
-            cos = self.cos_cached[:, :, :seq_len, :]
+            cos = self.cos_cached[:, :, :seq_len, :]      # (1, 1, seq_len, dim)
             sin = self.sin_cached[:, :, :seq_len, :]
         else:
-            cos = self.cos_cached[:, :, position_ids, :]
-            sin = self.sin_cached[:, :, position_ids, :]
+            # position_ids: (batch, seq_len); gather per-position cos/sin.
+            # cos_cached: (1, 1, max_seq, dim) -> (batch, seq_len, dim)
+            cos = self.cos_cached[0, 0, position_ids, :].unsqueeze(1)  # (batch, 1, seq_len, dim)
+            sin = self.sin_cached[0, 0, position_ids, :].unsqueeze(1)
 
-        return self._rotate_half(q, cos, sin), self._rotate_half(k, cos, sin)
+        return self._apply_rope(q, cos, sin), self._apply_rope(k, cos, sin)
 
     @staticmethod
-    def _rotate_half(x, cos, sin):
+    def _apply_rope(x, cos, sin):
         # x: (batch, heads, seq, head_dim); head_dim even
         x1 = x[..., : x.shape[-1] // 2]
         x2 = x[..., x.shape[-1] // 2 :]
