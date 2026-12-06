@@ -62,8 +62,9 @@ Input -> Layer 1 -> [Layer 2 -> Layer 3 -> Layer 4 -> Layer 5] x N -> Layer 6 ->
 
 ### 2.4 Parameter count (actual, not estimated)
 Run `python scripts/benchmark.py` or `python -c "from stella.utils import count_parameters; ..."`.
-With the default 8,192-vocab config the model is ~4.3M trainable parameters.
-The exact count is printed by the benchmark and architecture tests.
+With the default 8,192-vocab config (no weight tying) the model has **5,418,560**
+trainable parameters (~5.42M). The exact count is printed by the benchmark and
+architecture tests; CI asserts it falls between 1M and 20M.
 
 ---
 

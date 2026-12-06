@@ -79,34 +79,37 @@ Input -> Layer 1 -> [Layer 2 -> Layer 3 -> Layer 4 -> Layer 5] x 3 -> Layer 6 ->
 - Gradients flow through all passes (no detachment).
 - Pass count configurable; a one-pass config is provided for comparison.
 
-## Parameter accounting (8,192-vocab default)
+## Parameter accounting (8,192-vocab default, no weight tying)
 
 All numbers are exact, computed at runtime by `stella.utils.count_parameters`
 and asserted in `tests/architecture/test_model.py`.
 
-Component breakdown (approx., hidden=192, heads=6, head_dim=32,
+Component breakdown (hidden=192, heads=6, head_dim=32 → all_head_size=192,
 intermediate=384, vocab=8192):
 
-- Token embedding: 8192 x 192 = 1,572,864
+- Token embedding: 8192 × 192 = 1,572,864
+- Embedding LayerNorm: 192 × 2 = 384
 - Per Transformer layer:
-  - QKV proj: 192 x 576 + 576 = 111,168
-  - Out proj: 576 x 192 + 192 = 110,784
-  - GeGLU up: 192 x 768 + 768 = 148,224
-  - GeGLU down: 384 x 192 + 192 = 73,920
-  - 2 x LayerNorm: 2 x (192 + 192) = 768
-  - Layer total: ~444,864
-- Layer 1: 444,864 (independent)
-- Layers 2–5 (recurrent, counted once): 4 x 444,864 = 1,779,456
-- Layer 6: 444,864 (independent)
-- MLM head (tied weights, bias only): ~8,192
-- Contrastive projection head: ~37,056
+  - QKV proj: 192 × 576 + 576 = 111,168
+  - Out proj: 192 × 192 + 192 = 37,056
+  - GeGLU up: 192 × 768 + 768 = 148,224
+  - GeGLU down: 384 × 192 + 192 = 73,920
+  - 2 × LayerNorm: 2 × (192 + 192) = 768
+  - Layer total: 371,136
+- Layer 1 (independent): 371,136
+- Layers 2–5 (recurrent block, counted ONCE — shared across passes): 4 × 371,136 = 1,484,544
+- Layer 6 (independent): 371,136
+- MLM head:
+  - dense: 192 × 192 + 192 = 37,056
+  - LayerNorm: 384
+  - decoder: 192 × 8192 + 8192 = 1,581,056
+  - Head total: 1,618,496
 
-Encoder total ≈ 1,572,864 + 444,864 + 1,779,456 + 444,864 ≈ 4,242,048
-Plus heads ≈ 4,287,296 trainable parameters (~4.3M).
+**StellaForMaskedLM total: 1,573,248 + 2,226,816 + 1,618,496 = 5,418,560**
+(trainable parameters, ~5.42M)
 
-Run `python scripts/benchmark.py` for the exact count of your configured
-model. The value printed there and in CI is authoritative; do not rely on
-estimates.
+Run `python scripts/benchmark.py` for the exact count of your configured model.
+The value printed there and in CI is authoritative; do not rely on estimates.
 
 ## Configurability
 
