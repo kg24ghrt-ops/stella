@@ -63,6 +63,36 @@ def test_model_serialization_deserialization():
     assert torch.allclose(ref, out, rtol=1e-5, atol=1e-6)
 
 
+def test_save_pretrained_from_pretrained():
+    """Verify save_pretrained / from_pretrained round-trip produces finite output."""
+    config = StellaConfig(
+        vocab_size=256,
+        hidden_size=16,
+        num_hidden_layers=2,
+        num_attention_heads=2,
+        head_dim=4,
+        intermediate_size=32,
+        max_position_embeddings=16,
+        num_recurrent_passes=1,
+        pad_token_id=0,
+        mask_token_id=3,
+        classifier_dropout=0.0,
+    )
+    model = StellaForMaskedLM(config)
+    input_ids = torch.randint(0, 256, (1, 4))
+    model.eval()
+
+    with tempfile.TemporaryDirectory() as d:
+        model.save_pretrained(d)
+        loaded = StellaForMaskedLM.from_pretrained(d)
+        loaded.eval()
+        with torch.no_grad():
+            out = loaded(input_ids=input_ids).logits
+
+    assert out.shape == (1, 4, config.vocab_size)
+    assert torch.isfinite(out).all()
+
+
 def test_cpu_only_execution():
     config = StellaConfig(
         vocab_size=128,
