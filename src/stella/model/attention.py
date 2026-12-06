@@ -71,11 +71,11 @@ class StellaAttention(nn.Module):
             local_mask = self._make_local_mask(seq_len, hidden_states.device)  # (s, s)
             if attention_mask is not None:
                 pad_mask = attention_mask.unsqueeze(1) & attention_mask.unsqueeze(2)  # (b, s, s)
-                local_mask = local_mask.unsqueeze(0) & pad_mask
-            attn_mask = local_mask
+                local_mask = local_mask.unsqueeze(0) & pad_mask  # (b, s, s)
+            attn_mask = local_mask.unsqueeze(1)  # (b, 1, s, s) -> broadcast over heads
         elif attention_mask is not None:
-            pad_mask = attention_mask.unsqueeze(1) & attention_mask.unsqueeze(2)
-            attn_mask = pad_mask
+            pad_mask = attention_mask.unsqueeze(1) & attention_mask.unsqueeze(2)  # (b, s, s)
+            attn_mask = pad_mask.unsqueeze(1)  # (b, 1, s, s) -> broadcast over heads
 
         output = F.scaled_dot_product_attention(
             q,
