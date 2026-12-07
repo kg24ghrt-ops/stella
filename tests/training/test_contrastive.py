@@ -14,7 +14,6 @@ from stella.config import StellaConfig
 from stella.data.dataset import (
     SentencePairExample,
     TokenizedPairDataset,
-    build_contrastive_dataset,
     contrastive_collator,
     load_contrastive_dataset,
 )
@@ -68,16 +67,14 @@ def test_load_contrastive_dataset_jsonl():
         # Invalid record (empty anchor) should raise by default.
         try:
             load_contrastive_dataset(path)
-            assert False, "Expected DatasetError for empty anchor"
+            raise AssertionError("Expected DatasetError for empty anchor")
         except Exception:
             pass
 
         # With skip_invalid, only the valid two records are kept.
-        from stella.data.dataset import DataConfig, DatasetError
+        from stella.data.dataset import DataConfig
 
-        examples = load_contrastive_dataset(
-            path, config=DataConfig(skip_invalid=True)
-        )
+        examples = load_contrastive_dataset(path, config=DataConfig(skip_invalid=True))
         assert len(examples) == 2
         assert examples[0].text_a == "the cat sat"
         assert examples[0].text_b == "the cat rested"
@@ -86,7 +83,7 @@ def test_load_contrastive_dataset_jsonl():
 def test_load_contrastive_dataset_missing_file():
     try:
         load_contrastive_dataset("/nonexistent/pairs.jsonl")
-        assert False, "Expected FileNotFoundError"
+        raise AssertionError("Expected FileNotFoundError")
     except FileNotFoundError:
         pass
 
@@ -98,7 +95,7 @@ def test_load_contrastive_dataset_invalid_json():
             f.write("{not valid json}\n")
         try:
             load_contrastive_dataset(path)
-            assert False, "Expected DatasetError for invalid JSON"
+            raise AssertionError("Expected DatasetError for invalid JSON")
         except Exception:
             pass
 
@@ -107,15 +104,11 @@ def test_load_contrastive_dataset_duplicate_ids():
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "dup.jsonl")
         with open(path, "w", encoding="utf-8") as f:
-            f.write(
-                json.dumps({"id": "x", "anchor": "a", "positive": "b"}) + "\n"
-            )
-            f.write(
-                json.dumps({"id": "x", "anchor": "c", "positive": "d"}) + "\n"
-            )
+            f.write(json.dumps({"id": "x", "anchor": "a", "positive": "b"}) + "\n")
+            f.write(json.dumps({"id": "x", "anchor": "c", "positive": "d"}) + "\n")
         try:
             load_contrastive_dataset(path)
-            assert False, "Expected DatasetError for duplicate id"
+            raise AssertionError("Expected DatasetError for duplicate id")
         except Exception:
             pass
 
@@ -129,9 +122,7 @@ def test_contrastive_collator_uses_real_pad_id_and_attention_mask():
 
     tok_config = StellaTokenizerConfig(vocab_size=200)
     tokenizer = StellaTokenizer(tok_config)
-    tokenizer.train_from_iterator(
-        ["hello world", "foo bar baz", "contrastive learning"], vocab_size=200
-    )
+    tokenizer.train_from_iterator(["hello world", "foo bar baz", "contrastive learning"], vocab_size=200)
     pad_id = tokenizer.pad_token_id
     # pad_id must not be assumed to be zero; grab the actual value.
     assert isinstance(pad_id, int)
@@ -140,9 +131,7 @@ def test_contrastive_collator_uses_real_pad_id_and_attention_mask():
         SentencePairExample(id="1", text_a="hello world", text_b="greetings"),
         SentencePairExample(id="2", text_a="foo", text_b="bar baz qux"),
     ]
-    dataset = TokenizedPairDataset(
-        examples, tokenizer, max_seq_length=16, include_labels=False
-    )
+    dataset = TokenizedPairDataset(examples, tokenizer, max_seq_length=16, include_labels=False)
     items = [dataset[0], dataset[1]]
     batch = contrastive_collator(pad_id=pad_id)(items)
 
@@ -228,9 +217,7 @@ def test_contrastive_backward_reaches_encoder_and_head():
 # --------------------------------------------------------------------------- #
 def _train_mlm_checkpoint(tmp_dir, cfg):
     model = StellaForMaskedLM(cfg)
-    dataset = SyntheticTextDataset(
-        num_examples=16, seq_length=8, vocab_size=cfg.vocab_size, seed=42
-    )
+    dataset = SyntheticTextDataset(num_examples=16, seq_length=8, vocab_size=cfg.vocab_size, seed=42)
     collator = mlm_collator(
         tokenizer_mask_id=3,
         pad_id=0,
@@ -246,9 +233,7 @@ def _train_mlm_checkpoint(tmp_dir, cfg):
         output_dir=os.path.join(tmp_dir, "mlm_out"),
         save_steps=50,
     )
-    trainer = Trainer(
-        args=args, model=model, train_dataset=dataset, data_collator=collator
-    )
+    trainer = Trainer(args=args, model=model, train_dataset=dataset, data_collator=collator)
     trainer.train()
     ckpt = trainer.save_checkpoint()
     return ckpt
@@ -280,9 +265,7 @@ def test_mlm_encoder_weights_transferred_to_contrastive():
             output_dir=os.path.join(d, "contrastive_out"),
             resume_from_checkpoint=ckpt,
         )
-        trainer = Trainer(
-            args=args, model=contrastive, train_dataset=None, data_collator=None
-        )
+        trainer = Trainer(args=args, model=contrastive, train_dataset=None, data_collator=None)
         trainer.model.eval()
         with torch.no_grad():
             after = trainer.model.stella(
@@ -317,25 +300,16 @@ def test_contrastive_head_initialized_independently():
             output_dir=os.path.join(d, "contrastive_out2"),
             resume_from_checkpoint=ckpt,
         )
-        trainer = Trainer(
-            args=args, model=contrastive, train_dataset=None, data_collator=None
-        )
+        trainer = Trainer(args=args, model=contrastive, train_dataset=None, data_collator=None)
 
         # Contrastive head parameters must exist and be trainable (random init).
-        head_params = [
-            p
-            for n, p in trainer.model.named_parameters()
-            if "contrastive_head" in n and p.requires_grad
-        ]
+        head_params = [p for n, p in trainer.model.named_parameters() if "contrastive_head" in n and p.requires_grad]
         assert len(head_params) > 0, "Contrastive head not initialized"
 
         # The head should not be a copy of any MLM lm_head (different shapes).
         mlm = StellaForMaskedLM(cfg)
         mlm_head_shapes = {n: tuple(p.shape) for n, p in mlm.lm_head.named_parameters()}
-        contrastive_head_shapes = {
-            n: tuple(p.shape)
-            for n, p in trainer.model.contrastive_head.named_parameters()
-        }
+        contrastive_head_shapes = {n: tuple(p.shape) for n, p in trainer.model.contrastive_head.named_parameters()}
         assert mlm_head_shapes != contrastive_head_shapes
 
 
@@ -363,7 +337,7 @@ def test_missing_encoder_weights_raise_clear_error():
                 train_dataset=None,
                 data_collator=None,
             )
-            assert False, "Expected RuntimeError for incompatible encoder"
+            raise AssertionError("Expected RuntimeError for incompatible encoder")
         except RuntimeError as exc:
             assert "missing" in str(exc).lower() or "encoder" in str(exc).lower()
 
@@ -414,7 +388,7 @@ def test_nonexistent_mlm_checkpoint_raises():
             train_dataset=None,
             data_collator=None,
         )
-        assert False, "Expected FileNotFoundError"
+        raise AssertionError("Expected FileNotFoundError")
     except FileNotFoundError:
         pass
 
@@ -425,9 +399,7 @@ def test_nonexistent_mlm_checkpoint_raises():
 def test_training_emits_log_output(capsys):
     cfg = tiny_config()
     model = StellaForMaskedLM(cfg)
-    dataset = SyntheticTextDataset(
-        num_examples=16, seq_length=8, vocab_size=cfg.vocab_size, seed=42
-    )
+    dataset = SyntheticTextDataset(num_examples=16, seq_length=8, vocab_size=cfg.vocab_size, seed=42)
     collator = mlm_collator(
         tokenizer_mask_id=3,
         pad_id=0,
@@ -444,9 +416,7 @@ def test_training_emits_log_output(capsys):
         output_dir="/tmp/stella-log-test",
         save_steps=50,
     )
-    trainer = Trainer(
-        args=args, model=model, train_dataset=dataset, data_collator=collator
-    )
+    trainer = Trainer(args=args, model=model, train_dataset=dataset, data_collator=collator)
     trainer.train()
 
     captured = capsys.readouterr()
@@ -464,9 +434,7 @@ def test_training_emits_log_output(capsys):
 def test_mlm_training_still_functional():
     cfg = tiny_config()
     model = StellaForMaskedLM(cfg)
-    dataset = SyntheticTextDataset(
-        num_examples=16, seq_length=8, vocab_size=cfg.vocab_size, seed=42
-    )
+    dataset = SyntheticTextDataset(num_examples=16, seq_length=8, vocab_size=cfg.vocab_size, seed=42)
     collator = mlm_collator(
         tokenizer_mask_id=3,
         pad_id=0,
@@ -482,15 +450,11 @@ def test_mlm_training_still_functional():
         output_dir="/tmp/stella-mlm-regression",
         save_steps=50,
     )
-    trainer = Trainer(
-        args=args, model=model, train_dataset=dataset, data_collator=collator
-    )
+    trainer = Trainer(args=args, model=model, train_dataset=dataset, data_collator=collator)
     before = {n: p.clone() for n, p in model.named_parameters() if p.requires_grad}
     metrics = trainer.train()
     assert metrics["global_step"] == 4
     changed = any(
-        not torch.equal(before[n], p.detach())
-        for n, p in model.named_parameters()
-        if p.requires_grad and n in before
+        not torch.equal(before[n], p.detach()) for n, p in model.named_parameters() if p.requires_grad and n in before
     )
     assert changed, "MLM training did not update parameters"

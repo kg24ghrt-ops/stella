@@ -192,34 +192,24 @@ def load_contrastive_dataset(
             except json.JSONDecodeError as exc:
                 if config.skip_invalid:
                     continue
-                raise DatasetError(
-                    f"Invalid JSON at line {line_no} in {path}: {exc}"
-                ) from None
+                raise DatasetError(f"Invalid JSON at line {line_no} in {path}: {exc}") from None
             if not isinstance(record, dict):
                 if config.skip_invalid:
                     continue
-                raise DatasetError(
-                    f"Record at line {line_no} is not a JSON object: {record!r}"
-                )
+                raise DatasetError(f"Record at line {line_no} is not a JSON object: {record!r}")
             anchor = (record.get("anchor") or "").strip()
             positive = (record.get("positive") or "").strip()
             if not anchor or not positive:
                 if config.skip_invalid:
                     continue
-                raise DatasetError(
-                    f"Missing 'anchor' or 'positive' at line {line_no} in {path}"
-                )
+                raise DatasetError(f"Missing 'anchor' or 'positive' at line {line_no} in {path}")
             ex_id = record.get("id") or _example_id(anchor + "\x00" + positive)
             if ex_id in seen_ids:
                 if config.skip_invalid:
                     continue
                 raise DatasetError(f"Duplicate example id: {ex_id}")
             seen_ids.add(ex_id)
-            examples.append(
-                SentencePairExample(
-                    id=ex_id, text_a=anchor, text_b=positive, label=None
-                )
-            )
+            examples.append(SentencePairExample(id=ex_id, text_a=anchor, text_b=positive, label=None))
 
     if config.max_examples is not None:
         examples = examples[: config.max_examples]
@@ -234,9 +224,7 @@ def build_contrastive_dataset(
 ) -> TokenizedPairDataset:
     """Load contrastive pairs from JSONL and tokenize them."""
     examples = load_contrastive_dataset(path, config)
-    return TokenizedPairDataset(
-        examples, tokenizer, max_seq_length=max_seq_length, include_labels=False
-    )
+    return TokenizedPairDataset(examples, tokenizer, max_seq_length=max_seq_length, include_labels=False)
 
 
 def validate_token_ids(ids: Sequence[int], vocab_size: int, allow_special: bool = True) -> None:

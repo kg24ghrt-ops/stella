@@ -278,8 +278,7 @@ class Trainer:
             # Non-fatal: the MLM checkpoint may carry extra buffers/keys not
             # present in the contrastive encoder (e.g. head-related buffers).
             print(
-                f"Warning: MLM checkpoint contains keys not in contrastive "
-                f"encoder (ignored): {unexpected}",
+                f"Warning: MLM checkpoint contains keys not in contrastive encoder (ignored): {unexpected}",
                 flush=True,
             )
 
@@ -358,14 +357,10 @@ class Trainer:
                         avg_loss = total_loss / max(1, steps_in_epoch)
                         lr = self._current_lr()
                         print(
-                            f"global_step={self.global_step} "
-                            f"loss={avg_loss:.6f} "
-                            f"lr={lr:.8f}",
+                            f"global_step={self.global_step} loss={avg_loss:.6f} lr={lr:.8f}",
                             flush=True,
                         )
-                        self.history.append(
-                            {"step": self.global_step, "loss": avg_loss, "lr": lr}
-                        )
+                        self.history.append({"step": self.global_step, "loss": avg_loss, "lr": lr})
                         total_loss = 0.0
                         steps_in_epoch = 0
 
