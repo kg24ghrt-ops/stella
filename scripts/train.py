@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from stella.data.dataset import (
     DataConfig,
+    build_contrastive_dataset,
     build_pair_dataset,
     build_text_dataset,
     classification_collator,
@@ -172,15 +173,14 @@ def main(argv=None) -> int:
                 ],
             )
         elif args.objective == "contrastive":
-            train_dataset = build_pair_dataset(
-                args.train_path, tokenizer, args.max_seq_length, include_labels=False, config=data_config
+            train_dataset = build_contrastive_dataset(
+                args.train_path, tokenizer, args.max_seq_length, config=data_config
             )
             eval_dataset = (
-                build_pair_dataset(
+                build_contrastive_dataset(
                     args.validation_path,
                     tokenizer,
                     args.max_seq_length,
-                    include_labels=False,
                     config=data_config,
                 )
                 if args.validation_path

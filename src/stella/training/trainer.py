@@ -142,9 +142,17 @@ class Trainer:
         self.global_step = 0
         self.epoch = 0
         self.history: List[Dict] = []
+        self.stage_step = 0
 
         if args.resume_from_checkpoint:
-            self.load_checkpoint(args.resume_from_checkpoint)
+            if args.objective == "contrastive":
+                # Contrastive stage starts from an MLM checkpoint: restore only
+                # the compatible encoder weights, then initialize a fresh
+                # optimizer/scheduler. Do not restore MLM optimizer state or
+                # treat the MLM step count as contrastive progress.
+                self._load_mlm_encoder_weights(args.resume_from_checkpoint)
+            else:
+                self.load_checkpoint(args.resume_from_checkpoint)
 
     def _build_model(self):
         config = StellaConfig(
@@ -236,6 +244,57 @@ class Trainer:
         if self.scheduler and trainer_state.get("scheduler"):
             self.scheduler.load_state_dict(trainer_state["scheduler"])
 
+    def _load_mlm_encoder_weights(self, mlm_checkpoint_path: str) -> None:
+        """Restore compatible encoder weights from an MLM checkpoint.
+
+        The MLM and contrastive models share the ``stella`` encoder submodule
+        but have different task heads (``lm_head`` vs ``contrastive_head``).
+        Only the encoder weights are transferred; the contrastive projection
+        head keeps its random initialization. The source MLM checkpoint is
+        only read, never modified.
+
+        Raises:
+            FileNotFoundError: if the checkpoint directory does not exist.
+            RuntimeError: if essential encoder parameters are missing from the
+                checkpoint or the encoder state dicts are incompatible.
+        """
+        if not os.path.isdir(mlm_checkpoint_path):
+            raise FileNotFoundError(f"MLM checkpoint not found: {mlm_checkpoint_path}")
+
+        mlm_model = StellaForMaskedLM.from_pretrained(mlm_checkpoint_path)
+        mlm_stella_sd = mlm_model.stella.state_dict()
+        contrastive_stella_sd = self.model.stella.state_dict()
+
+        missing = [k for k in contrastive_stella_sd if k not in mlm_stella_sd]
+        unexpected = [k for k in mlm_stella_sd if k not in contrastive_stella_sd]
+
+        if missing:
+            raise RuntimeError(
+                "Essential encoder weights missing from MLM checkpoint; "
+                f"cannot safely initialize contrastive encoder. Missing keys: {missing}"
+            )
+
+        if unexpected:
+            # Non-fatal: the MLM checkpoint may carry extra buffers/keys not
+            # present in the contrastive encoder (e.g. head-related buffers).
+            print(
+                f"Warning: MLM checkpoint contains keys not in contrastive "
+                f"encoder (ignored): {unexpected}",
+                flush=True,
+            )
+
+        self.model.stella.load_state_dict(mlm_stella_sd, strict=True)
+        self.model.to(self.device)
+
+        # Rebuild a fresh optimizer and scheduler for the new stage so the MLM
+        # optimizer state is not carried over across objectives.
+        self.optimizer = self._build_optimizer()
+        self.scheduler = self._build_scheduler()
+        self.global_step = 0
+        self.epoch = 0
+        self.stage_step = 0
+        self.history = []
+
     def _rotate_checkpoints(self):
         limit = self.args.save_total_limit
         if limit is None or limit <= 0:
@@ -275,11 +334,16 @@ class Trainer:
                 loss = outputs.loss
                 if loss is None:
                     raise ValueError("Model did not return a loss; labels may be missing.")
+                # Track the true (un-divided) loss for logging; divide only for
+                # gradient accumulation so the reported average is not
+                # under-reported by the accumulation factor.
+                true_loss = loss.detach().item()
                 loss = loss / self.args.gradient_accumulation_steps
                 loss.backward()
 
-                total_loss += loss.detach().item()
+                total_loss += true_loss
                 steps_in_epoch += 1
+                self.stage_step += 1
 
                 if (step + 1) % self.args.gradient_accumulation_steps == 0:
                     if self.args.max_grad_norm is not None:
@@ -292,7 +356,16 @@ class Trainer:
 
                     if self.global_step % self.args.logging_steps == 0:
                         avg_loss = total_loss / max(1, steps_in_epoch)
-                        self.history.append({"step": self.global_step, "loss": avg_loss, "lr": self._current_lr()})
+                        lr = self._current_lr()
+                        print(
+                            f"global_step={self.global_step} "
+                            f"loss={avg_loss:.6f} "
+                            f"lr={lr:.8f}",
+                            flush=True,
+                        )
+                        self.history.append(
+                            {"step": self.global_step, "loss": avg_loss, "lr": lr}
+                        )
                         total_loss = 0.0
                         steps_in_epoch = 0
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import json
 import os
 from dataclasses import dataclass
 from typing import Dict, Iterator, List, Optional, Sequence
@@ -159,6 +160,83 @@ def load_sentence_pair_dataset(
     if config.max_examples is not None:
         examples = examples[: config.max_examples]
     return examples
+
+
+def load_contrastive_dataset(
+    path: str,
+    config: Optional[DataConfig] = None,
+) -> List[SentencePairExample]:
+    """Load contrastive pairs from a JSONL file.
+
+    Each line is a JSON object with required ``anchor`` and ``positive`` text
+    fields and an optional ``id``. Validates every record and raises
+    ``DatasetError`` for malformed or empty examples unless ``skip_invalid`` is
+    set.
+    """
+    config = config or DataConfig()
+    examples: List[SentencePairExample] = []
+    seen_ids = set()
+
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"Dataset file not found: {path}")
+
+    with open(path, "r", encoding="utf-8") as f:
+        for line_no, line in enumerate(f, 1):
+            line = line.strip()
+            if not line:
+                if config.skip_invalid:
+                    continue
+                raise DatasetError(f"Empty line {line_no} in {path}")
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError as exc:
+                if config.skip_invalid:
+                    continue
+                raise DatasetError(
+                    f"Invalid JSON at line {line_no} in {path}: {exc}"
+                ) from None
+            if not isinstance(record, dict):
+                if config.skip_invalid:
+                    continue
+                raise DatasetError(
+                    f"Record at line {line_no} is not a JSON object: {record!r}"
+                )
+            anchor = (record.get("anchor") or "").strip()
+            positive = (record.get("positive") or "").strip()
+            if not anchor or not positive:
+                if config.skip_invalid:
+                    continue
+                raise DatasetError(
+                    f"Missing 'anchor' or 'positive' at line {line_no} in {path}"
+                )
+            ex_id = record.get("id") or _example_id(anchor + "\x00" + positive)
+            if ex_id in seen_ids:
+                if config.skip_invalid:
+                    continue
+                raise DatasetError(f"Duplicate example id: {ex_id}")
+            seen_ids.add(ex_id)
+            examples.append(
+                SentencePairExample(
+                    id=ex_id, text_a=anchor, text_b=positive, label=None
+                )
+            )
+
+    if config.max_examples is not None:
+        examples = examples[: config.max_examples]
+    return examples
+
+
+def build_contrastive_dataset(
+    path: str,
+    tokenizer,
+    max_seq_length: int = 128,
+    config: Optional[DataConfig] = None,
+) -> TokenizedPairDataset:
+    """Load contrastive pairs from JSONL and tokenize them."""
+    examples = load_contrastive_dataset(path, config)
+    return TokenizedPairDataset(
+        examples, tokenizer, max_seq_length=max_seq_length, include_labels=False
+    )
 
 
 def validate_token_ids(ids: Sequence[int], vocab_size: int, allow_special: bool = True) -> None:
