@@ -64,6 +64,38 @@ def test_smoke_training_loss_and_backward():
     assert changed > 0, "No parameters were updated by the optimizer"
 
 
+def test_device_resolution_cpu_only():
+    """device="auto" and device="cpu" resolve to CPU on CPU-only environments."""
+    import torch
+
+    from stella.training import StellaTrainingArguments, Trainer
+
+    # "cpu" always resolves to CPU.
+    args_cpu = StellaTrainingArguments(
+        objective="mlm",
+        device="cpu",
+        max_steps=1,
+        per_device_train_batch_size=8,
+        seed=42,
+        output_dir="/tmp/stella-device-test-cpu",
+    )
+    trainer_cpu = Trainer(args=args_cpu)
+    assert trainer_cpu.device.type == "cpu"
+
+    # "auto" resolves to CPU when CUDA is unavailable.
+    if not torch.cuda.is_available():
+        args_auto = StellaTrainingArguments(
+            objective="mlm",
+            device="auto",
+            max_steps=1,
+            per_device_train_batch_size=8,
+            seed=42,
+            output_dir="/tmp/stella-device-test-auto",
+        )
+        trainer_auto = Trainer(args=args_auto)
+        assert trainer_auto.device.type == "cpu"
+
+
 def test_checkpoint_save_and_reload():
     set_seed(42)
     config = StellaConfig(

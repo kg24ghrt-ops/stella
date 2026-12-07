@@ -1,8 +1,9 @@
 """Stella M1 training loop.
 
-CPU-only, interrupt-safe checkpoints, reproducible seeds, gradient accumulation
-and clipping, AdamW + warmup scheduler. Synthetic-data smoke mode is provided
-for CI; real training is launched manually with local datasets.
+CPU and CUDA-compatible training loop with interrupt-safe checkpoints,
+reproducible seeds, gradient accumulation and clipping, AdamW + warmup
+scheduler, and optional mixed precision (fp16) on CUDA. Synthetic-data smoke
+mode is provided for CI; real training is launched manually with local datasets.
 """
 
 from __future__ import annotations
@@ -31,6 +32,8 @@ def set_seed(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
 
 
 class SyntheticTextDataset(Dataset):
@@ -127,7 +130,13 @@ class Trainer:
     ):
         self.args = args
         set_seed(args.seed)
-        self.device = torch.device("cpu")
+        # Resolve device: "auto" prefers CUDA when available, otherwise CPU.
+        if args.device == "cuda":
+            self.device = torch.device("cuda")
+        elif args.device == "cpu":
+            self.device = torch.device("cpu")
+        else:  # "auto"
+            self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
         if model is None:
             model = self._build_model()
@@ -236,7 +245,7 @@ class Trainer:
         # Rebuild optimizer/scheduler so they reference the loaded model's params.
         self.optimizer = self._build_optimizer()
         self.scheduler = self._build_scheduler()
-        trainer_state = torch.load(os.path.join(path, "trainer_state.pt"), map_location="cpu")
+        trainer_state = torch.load(os.path.join(path, "trainer_state.pt"), map_location=self.device)
         self.global_step = trainer_state.get("global_step", 0)
         self.epoch = trainer_state.get("epoch", 0)
         self.history = trainer_state.get("history", [])
@@ -326,11 +335,20 @@ class Trainer:
         total_loss = 0.0
         steps_in_epoch = 0
 
+        # Optional mixed precision (fp16) on CUDA.
+        use_amp = self.args.fp16 and self.device.type == "cuda"
+        scaler = torch.amp.GradScaler("cuda") if use_amp else None
+
         while self.global_step < self.args.max_steps:
             for step, batch in enumerate(train_dataloader):
                 batch = {k: v.to(self.device) for k, v in batch.items()}
-                outputs = self.model(**batch, num_passes=self.args.num_recurrent_passes)
-                loss = outputs.loss
+                if use_amp:
+                    with torch.amp.autocast("cuda"):
+                        outputs = self.model(**batch, num_passes=self.args.num_recurrent_passes)
+                        loss = outputs.loss
+                else:
+                    outputs = self.model(**batch, num_passes=self.args.num_recurrent_passes)
+                    loss = outputs.loss
                 if loss is None:
                     raise ValueError("Model did not return a loss; labels may be missing.")
                 # Track the true (un-divided) loss for logging; divide only for
@@ -338,16 +356,26 @@ class Trainer:
                 # under-reported by the accumulation factor.
                 true_loss = loss.detach().item()
                 loss = loss / self.args.gradient_accumulation_steps
-                loss.backward()
+                if use_amp:
+                    scaler.scale(loss).backward()
+                else:
+                    loss.backward()
 
                 total_loss += true_loss
                 steps_in_epoch += 1
                 self.stage_step += 1
 
                 if (step + 1) % self.args.gradient_accumulation_steps == 0:
-                    if self.args.max_grad_norm is not None:
-                        torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.args.max_grad_norm)
-                    self.optimizer.step()
+                    if use_amp:
+                        scaler.unscale_(self.optimizer)
+                        if self.args.max_grad_norm is not None:
+                            torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.args.max_grad_norm)
+                        scaler.step(self.optimizer)
+                        scaler.update()
+                    else:
+                        if self.args.max_grad_norm is not None:
+                            torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.args.max_grad_norm)
+                        self.optimizer.step()
                     if self.scheduler:
                         self.scheduler.step()
                     self.optimizer.zero_grad()

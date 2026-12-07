@@ -58,6 +58,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--save-steps", type=int, default=100)
     parser.add_argument("--save-total-limit", type=int, default=3)
     parser.add_argument("--resume-from-checkpoint", type=str, default=None)
+    parser.add_argument(
+        "--device", type=str, choices=["auto", "cpu", "cuda"], default="auto", help="Device: auto, cpu, or cuda"
+    )
+    parser.add_argument("--fp16", action="store_true", help="Enable mixed precision (fp16) on CUDA.")
     parser.add_argument("--synthetic", action="store_true", help="Use synthetic data (CI smoke mode).")
     return parser
 
@@ -123,6 +127,8 @@ def main(argv=None) -> int:
         save_steps=args.save_steps,
         save_total_limit=args.save_total_limit,
         resume_from_checkpoint=args.resume_from_checkpoint,
+        device=args.device,
+        fp16=args.fp16,
     )
 
     if args.synthetic:

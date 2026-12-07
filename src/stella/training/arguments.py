@@ -62,6 +62,7 @@ class StellaTrainingArguments:
 
     # Runtime / reproducibility
     seed: int = 42
+    device: str = "auto"  # auto | cpu | cuda
     output_dir: str = "./outputs"
     logging_steps: int = 10
     save_steps: int = 100
