@@ -1,0 +1,114 @@
+"""Grouped-Query Attention (GQA) fallback.
+
+Fewer key/value heads than query heads (e.g. 8 query -> 2 KV), reducing KV-cache
+size versus MHA while retaining most of the quality. Falls back to MHA when
+``num_kv_heads == num_query_heads``.
+"""
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from .rmsnorm import QKNorm
+from .rope import RotaryEmbedding
+
+
+class GroupedQueryAttention(nn.Module):
+    def __init__(self, config, layer_idx):
+        super().__init__()
+        self.config = config
+        self.layer_idx = layer_idx
+        self.hidden_size = config.hidden_size
+        self.num_heads = config.num_query_heads
+        self.num_kv_heads = getattr(config, "num_kv_heads", 1)
+        self.head_dim = config.head_dim
+        self.qk_head_dim = getattr(config, "qk_head_dim", config.head_dim)
+        self.v_head_dim = getattr(config, "v_head_dim", config.head_dim)
+        self.eps = 1e-6
+
+        assert self.num_heads % self.num_kv_heads == 0, "num_query_heads must be divisible by num_kv_heads"
+        self.num_queries_per_kv = self.num_heads // self.num_kv_heads
+
+        self.q_proj = nn.Linear(config.hidden_size, self.num_heads * self.qk_head_dim, bias=False)
+        self.k_proj = nn.Linear(config.hidden_size, self.num_kv_heads * self.qk_head_dim, bias=False)
+        self.v_proj = nn.Linear(config.hidden_size, self.num_kv_heads * self.v_head_dim, bias=False)
+        self.o_proj = nn.Linear(self.num_heads * self.v_head_dim, config.hidden_size, bias=False)
+
+        self.qk_norm = QKNorm(self.qk_head_dim, eps=config.norm_eps)
+        self.rotary = RotaryEmbedding(
+            self.qk_head_dim,
+            max_position_embeddings=config.max_position_embeddings,
+            base=config.rope_base,
+            partial_rotary_frac=config.partial_rotary_frac,
+        )
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        attention_mask: torch.Tensor = None,
+        position_ids: torch.Tensor = None,
+        past_key_value: torch.Tensor = None,
+        use_cache: bool = False,
+    ):
+        """Args:
+        hidden_states: (batch, seq_len, hidden_size)
+        attention_mask: (batch, seq_len) bool
+        position_ids: (batch, seq_len)
+        past_key_value: tuple (k_cache, v_cache) each (batch, kv_heads, prev_seq, head_dim)
+        use_cache: whether to return updated cache
+        Returns:
+            output: (batch, seq_len, hidden_size)
+            present: (k_cache, v_cache) or None
+        """
+        batch, seq_len, _ = hidden_states.shape
+
+        q = self.q_proj(hidden_states).view(batch, seq_len, self.num_heads, self.qk_head_dim).transpose(1, 2)
+        k = self.k_proj(hidden_states).view(batch, seq_len, self.num_kv_heads, self.qk_head_dim).transpose(1, 2)
+        v = self.v_proj(hidden_states).view(batch, seq_len, self.num_kv_heads, self.v_head_dim).transpose(1, 2)
+
+        if past_key_value is not None:
+            past_k, past_v = past_key_value
+            k = torch.cat([past_k, k], dim=2)
+            v = torch.cat([past_v, v], dim=2)
+            if position_ids is not None:
+                prefix_len = past_k.shape[2]
+                full_pos = torch.cat(
+                    [
+                        torch.arange(prefix_len, device=position_ids.device).unsqueeze(0).expand(batch, -1),
+                        position_ids + prefix_len,
+                    ],
+                    dim=1,
+                )
+                position_ids = full_pos
+
+        q, k = self.rotary(q, k, position_ids)
+
+        q = self.qk_norm.q_norm(q)
+        k = self.qk_norm.k_norm(k)
+
+        # Expand KV heads to match query heads (no copy via expand).
+        k = k.repeat_interleave(self.num_queries_per_kv, dim=1)
+        v = v.repeat_interleave(self.num_queries_per_kv, dim=1)
+
+        full_seq = k.shape[2]
+        causal_mask = torch.tril(torch.ones(full_seq, full_seq, device=q.device)).bool()
+        if attention_mask is not None:
+            if past_key_value is not None:
+                prefix_len = past_key_value[0].shape[2]
+                prefix_mask = torch.ones(batch, prefix_len, device=q.device, dtype=attention_mask.dtype)
+                attention_mask = torch.cat([prefix_mask.bool(), attention_mask], dim=1)
+            pad_mask = attention_mask.unsqueeze(1) & attention_mask.unsqueeze(2)
+            causal_mask = causal_mask.unsqueeze(0) & pad_mask
+        attn_mask = causal_mask.unsqueeze(1)
+
+        output = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, dropout_p=0.0, is_causal=False)
+
+        output = output.transpose(1, 2).contiguous().view(batch, seq_len, self.num_heads * self.v_head_dim)
+        output = self.o_proj(output)
+
+        if use_cache:
+            present = (k, v)
+        else:
+            present = None
+
+        return output, present

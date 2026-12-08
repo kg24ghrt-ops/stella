@@ -1,0 +1,50 @@
+# Stella Mobile English Assistant causal decoder configuration.
+# Maps to StellaCausalLMConfig fields; load and pass kwargs to StellaCausalLMConfig(**values).
+
+# Core dimensions (memory-conscious, T4 + mobile friendly).
+vocab_size: 32000
+hidden_size: 256
+num_hidden_layers: 16
+num_query_heads: 8
+head_dim: 32
+num_kv_heads: 2
+ffn_intermediate: 768
+max_position_embeddings: 4096
+rope_base: 10000.0
+partial_rotary_frac: 0.25
+norm_eps: 0.000001
+
+# Attention mix: 80% Gated DeltaNet (fixed state), 20% compressed full attention.
+delta_layer_frac: 0.8
+attn_type: mla   # mla | gqa
+kv_lora_rank: 64
+q_lora_rank: null
+
+# Embedding / head.
+tie_embeddings: true
+initializer_range: 0.02
+pad_token_id: 0
+bos_token_id: 1
+eos_token_id: 2
+
+# Training (CPU by default; set device cuda + fp16 on T4).
+device: auto
+fp16: false
+learning_rate: 0.0003
+weight_decay: 0.1
+beta1: 0.9
+beta2: 0.95
+eps: 0.00000001
+warmup_steps: 100
+max_steps: 5000
+lr_scheduler_type: cosine
+gradient_accumulation_steps: 1
+max_grad_norm: 1.0
+per_device_train_batch_size: 4
+per_device_eval_batch_size: 4
+block_size: 1024
+seed: 42
+output_dir: ./outputs
+logging_steps: 10
+save_steps: 500
+save_total_limit: 3
