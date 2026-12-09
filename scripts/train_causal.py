@@ -192,6 +192,9 @@ def main(argv=None) -> int:
 
     use_amp = args.fp16 and device.type == "cuda"
     scaler = torch.amp.GradScaler("cuda") if use_amp else None
+    # Watch for NaNs during early training (first 200 optimizer steps).
+    nan_watch_steps = 200
+    nan_count = 0
 
     os.makedirs(args.output_dir, exist_ok=True)
     global_step = 0
@@ -204,9 +207,25 @@ def main(argv=None) -> int:
             labels = input_ids.clone()
 
             if use_amp:
-                with torch.amp.autocast("cuda"):
+                with torch.amp.autocast("cuda", dtype=torch.float16):
                     out = model(input_ids=input_ids, labels=labels)
                     loss = out["loss"] / args.gradient_accumulation_steps
+                # Watch for NaN loss in early training.
+                if global_step < nan_watch_steps and not torch.isfinite(loss).all():
+                    nan_count += 1
+                    if nan_count <= 5:
+                        print(
+                            f"WARNING: non-finite loss at step {global_step}; "
+                            f"skipping backward (nan_count={nan_count})",
+                            flush=True,
+                        )
+                    if nan_count > 10:
+                        raise RuntimeError(
+                            f"Too many non-finite losses ({nan_count}) in early training; stopping to avoid diverging."
+                        )
+                    optimizer.zero_grad()
+                    global_step += 1
+                    continue
                 scaler.scale(loss).backward()
             else:
                 out = model(input_ids=input_ids, labels=labels)
@@ -216,6 +235,26 @@ def main(argv=None) -> int:
             if (global_step + 1) % args.gradient_accumulation_steps == 0:
                 if use_amp:
                     scaler.unscale_(optimizer)
+                    # NaN / Inf watch: skip this optimizer step if grads are bad.
+                    has_bad_grads = False
+                    if global_step < nan_watch_steps:
+                        for p in model.parameters():
+                            if p.grad is not None and not torch.isfinite(p.grad).all():
+                                has_bad_grads = True
+                                break
+                        if has_bad_grads:
+                            nan_count += 1
+                            if nan_count <= 5:
+                                print(
+                                    f"WARNING: non-finite grads at step {global_step}; "
+                                    f"skipping optimizer step (nan_count={nan_count})",
+                                    flush=True,
+                                )
+                            optimizer.zero_grad()
+                            if scheduler:
+                                scheduler.step()
+                            global_step += 1
+                            continue
                     if args.max_grad_norm is not None:
                         torch.nn.utils.clip_grad_norm_(model.parameters(), args.max_grad_norm)
                     scaler.step(optimizer)

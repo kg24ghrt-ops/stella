@@ -27,9 +27,9 @@ pad_token_id: 0
 bos_token_id: 1
 eos_token_id: 2
 
-# Training (CPU by default; set device cuda + fp16 on T4).
+# Training (CPU by default; fp16 + CUDA on T4; T4 does not support bf16 well).
 device: auto
-fp16: false
+fp16: true
 learning_rate: 0.0003
 weight_decay: 0.1
 beta1: 0.9
