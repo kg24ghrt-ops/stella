@@ -16,6 +16,7 @@ class SwiGLU(nn.Module):
         self.intermediate_size = config.ffn_intermediate
         self.w1 = nn.Linear(config.hidden_size, 2 * config.ffn_intermediate, bias=False)
         self.w2 = nn.Linear(config.ffn_intermediate, config.hidden_size, bias=False)
+        self.w2._is_output_proj = True
 
     def forward(self, hidden_states):
         x = self.w1(hidden_states)

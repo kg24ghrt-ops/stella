@@ -5,12 +5,20 @@ cached instead of full K/V, dramatically reducing KV-cache memory for mobile
 long-context inference. Queries may also be compressed via a low-rank
 projection. Causal masking is applied; the latent representation naturally
 respects causality since each position's ``c_kv`` depends only on itself.
+
+Cache contract:
+    ``past_key_value`` is ``None`` or a tensor of shape
+    ``(batch, kv_lora_rank, prev_seq)`` holding the latent sequence for all
+    previously processed positions. ``present`` (returned when ``use_cache``)
+    is the latent sequence for the current input block,
+    ``(batch, kv_lora_rank, seq_len)``.
 """
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from .attention_utils import make_causal_mask
 from .rmsnorm import QKNorm
 from .rope import RotaryEmbedding
 
@@ -46,6 +54,7 @@ class MultiheadLatentAttention(nn.Module):
 
         self.qk_norm = QKNorm(self.qk_head_dim, eps=config.norm_eps)
         self.o_proj = nn.Linear(self.all_head_size, self.hidden_size, bias=False)
+        self.o_proj._is_output_proj = True
 
         self.rotary = RotaryEmbedding(
             self.qk_head_dim,
@@ -62,6 +71,7 @@ class MultiheadLatentAttention(nn.Module):
         return q
 
     def _project_kv(self, c_kv):
+        """Project latent sequence (batch, seq, rank) -> (k, v)."""
         k = self.k_up(c_kv)
         v = self.v_up(c_kv)
         return k, v
@@ -71,50 +81,49 @@ class MultiheadLatentAttention(nn.Module):
         hidden_states: torch.Tensor,
         attention_mask: torch.Tensor = None,
         position_ids: torch.Tensor = None,
-        past_c_kv: torch.Tensor = None,
+        past_key_value: torch.Tensor = None,
         use_cache: bool = False,
     ):
         """Args:
         hidden_states: (batch, seq_len, hidden_size)
         attention_mask: (batch, seq_len) bool, True = valid token
         position_ids: (batch, seq_len) absolute positions for RoPE
-        past_c_kv: cached latent (batch, kv_lora_rank, prev_seq) for streaming
+        past_key_value: cached latent (batch, kv_lora_rank, prev_seq) or None
         use_cache: whether to return the updated latent cache
         Returns:
             output: (batch, seq_len, hidden_size)
-            c_kv: (batch, kv_lora_rank, seq_len) latent cache (last position)
+            c_kv: (batch, kv_lora_rank, seq_len) latent cache for current block
         """
         batch, seq_len, _ = hidden_states.shape
+
+        # Offset positions by the cached prefix length.
+        prefix_len = past_key_value.shape[-1] if past_key_value is not None else 0
+        if position_ids is None:
+            position_ids = (
+                torch.arange(prefix_len, prefix_len + seq_len, device=hidden_states.device)
+                .unsqueeze(0)
+                .expand(batch, -1)
+            )
+        else:
+            position_ids = position_ids + prefix_len
 
         # Query.
         q = self._project_q(hidden_states)
         q = q.view(batch, seq_len, self.num_heads, self.qk_head_dim).transpose(1, 2)
 
-        # Key/value latent compression.
+        # Key/value latent compression for the current block.
         c_kv = self.kv_down(hidden_states)  # (batch, seq_len, kv_lora_rank)
         k, v = self._project_kv(c_kv)
         k = k.view(batch, seq_len, self.num_heads, self.qk_head_dim).transpose(1, 2)
         v = v.view(batch, seq_len, self.num_heads, self.v_head_dim).transpose(1, 2)
 
-        # Optional prefix cache: prepend cached latent positions.
-        if past_c_kv is not None:
-            # past_c_kv: (batch, kv_lora_rank, prev_seq) -> project to k/v
-            past_k, past_v = self._project_kv(past_c_kv.transpose(1, 2).contiguous())
-            past_k = past_k.view(batch, -1, self.num_heads, self.qk_head_dim).transpose(1, 2)
-            past_v = past_v.view(batch, -1, self.num_heads, self.v_head_dim).transpose(1, 2)
+        # Prepend cached prefix positions (projected from their latents).
+        if past_key_value is not None and prefix_len > 0:
+            past_k, past_v = self._project_kv(past_key_value.transpose(1, 2).contiguous())
+            past_k = past_k.view(batch, prefix_len, self.num_heads, self.qk_head_dim).transpose(1, 2)
+            past_v = past_v.view(batch, prefix_len, self.num_heads, self.v_head_dim).transpose(1, 2)
             k = torch.cat([past_k, k], dim=2)
             v = torch.cat([past_v, v], dim=2)
-            if position_ids is not None:
-                # Shift position ids for the cached prefix.
-                prefix_len = past_c_kv.shape[-1]
-                full_pos = torch.cat(
-                    [
-                        torch.arange(prefix_len, device=position_ids.device).unsqueeze(0).expand(batch, -1),
-                        position_ids + prefix_len,
-                    ],
-                    dim=1,
-                )
-                position_ids = full_pos
 
         q, k = self.rotary(q, k, position_ids)
 
@@ -122,18 +131,26 @@ class MultiheadLatentAttention(nn.Module):
         q = self.qk_norm.q_norm(q)
         k = self.qk_norm.k_norm(k)
 
-        # Causal attention mask: token i attends only to j <= i.
         full_seq = k.shape[2]
-        causal_mask = torch.tril(torch.ones(full_seq, full_seq, device=q.device)).bool()
-        if attention_mask is not None:
-            # Extend attention mask to cover cached prefix (all valid).
-            if past_c_kv is not None:
-                prefix_len = past_c_kv.shape[-1]
-                prefix_mask = torch.ones(batch, prefix_len, device=q.device, dtype=attention_mask.dtype)
-                attention_mask = torch.cat([prefix_mask.bool(), attention_mask], dim=1)
-            pad_mask = attention_mask.unsqueeze(1) & attention_mask.unsqueeze(2)  # (b, s, s)
-            causal_mask = causal_mask.unsqueeze(0) & pad_mask  # (b, s, s)
-        attn_mask = causal_mask.unsqueeze(1)  # (b, 1, s, s)
+        kv_attention_mask = None
+        if past_key_value is not None and prefix_len > 0:
+            # Extend the current attention mask to cover the cached prefix
+            # (all cached positions are valid).
+            prefix_mask = torch.ones(batch, prefix_len, device=hidden_states.device, dtype=torch.bool)
+            if attention_mask is not None:
+                kv_attention_mask = torch.cat([prefix_mask, attention_mask.bool()], dim=1)
+            else:
+                kv_attention_mask = prefix_mask
+        elif attention_mask is not None:
+            kv_attention_mask = attention_mask.bool()
+
+        attn_mask = make_causal_mask(
+            q_len=seq_len,
+            kv_len=full_seq,
+            attention_mask=kv_attention_mask,
+            device=q.device,
+            prefix_len=prefix_len,
+        )
 
         output = F.scaled_dot_product_attention(
             q,
@@ -147,7 +164,14 @@ class MultiheadLatentAttention(nn.Module):
         output = output.transpose(1, 2).contiguous().view(batch, seq_len, self.all_head_size)
         output = self.o_proj(output)
 
-        # Cache the latent for the final position (for streaming inference).
-        final_c_kv = c_kv[:, -1, :].unsqueeze(-1) if use_cache else None  # (batch, kv_lora_rank, 1)
+        # Cache the latent sequence for the full history (prefix + current).
+        c_kv_current = c_kv.transpose(1, 2).contiguous()  # (batch, rank, seq_len)
+        if use_cache:
+            if past_key_value is not None and past_key_value.shape[-1] > 0:
+                present = torch.cat([past_key_value, c_kv_current], dim=-1)
+            else:
+                present = c_kv_current
+        else:
+            present = None
 
-        return output, final_c_kv
+        return output, present

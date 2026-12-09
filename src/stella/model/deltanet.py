@@ -2,22 +2,22 @@
 
 A linear recurrent attention layer with fixed-size state (does not grow with
 sequence length), making it ideal for mobile long-context chats. Implements the
-delta rule via a fully parallel associative scan (no Python loop over time).
+delta rule via a fully parallel associative scan (no Python loop over time) for
+training, and a true single-step recurrence for streaming inference.
 
 Recurrence (per head):
     S_t = beta_t * S_{t-1} + k_t ⊗ v_t          (state matrix, head_dim x head_dim)
     z_t = beta_t * z_{t-1} + k_t                 (normalizer vector, head_dim)
     o_t = (q_t @ S_t) / (q_t @ z_t)
 
-Unrolled and parallelized:
-    S_t = exp(cumlog_beta[t]) * cumsum(exp(-cumlog_beta) * (k⊗v))[t]
-    z_t = exp(cumlog_beta[t]) * cumsum(exp(-cumlog_beta) * k)[t]
+DeltaNet layers use NoPE (no positional encoding) per the mobile design; RoPE
+is applied only on the compressed full-attention layers.
 """
 
 import torch
 import torch.nn as nn
 
-from .rope import RotaryEmbedding
+from .rmsnorm import QKNorm
 
 
 class GatedDeltaNet(nn.Module):
@@ -37,30 +37,29 @@ class GatedDeltaNet(nn.Module):
         # Output gate per head.
         self.gate_proj = nn.Linear(config.hidden_size, self.num_heads, bias=False)
         self.o_proj = nn.Linear(self.all_head_size, config.hidden_size, bias=False)
+        self.o_proj._is_output_proj = True
 
-        # RoPE applied to q/k (partial rotary per config).
-        self.rotary = RotaryEmbedding(
-            self.head_dim,
-            max_position_embeddings=config.max_position_embeddings,
-            base=config.rope_base,
-            partial_rotary_frac=config.partial_rotary_frac,
-        )
+        # QK-Norm on query/key stabilizes the recurrent denominator.
+        self.qk_norm = QKNorm(self.head_dim, eps=config.norm_eps)
 
+    # ------------------------------------------------------------------ public API
     def forward(
         self,
         hidden_states: torch.Tensor,
         attention_mask: torch.Tensor = None,
         position_ids: torch.Tensor = None,
-        past_state: torch.Tensor = None,
+        past_key_value=None,
+        use_cache: bool = False,
     ):
-        """Args:
-        hidden_states: (batch, seq_len, hidden_size)
-        attention_mask: (batch, seq_len) bool, True = valid token
-        position_ids: (batch, seq_len) absolute positions for RoPE
-        past_state: optional (batch, heads, head_dim, head_dim) recurrent state
-        Returns:
-            output: (batch, seq_len, hidden_size)
-            state: (batch, heads, head_dim, head_dim) final recurrent state
+        """Unified attention interface.
+
+        ``past_key_value`` is either ``None`` or a tuple
+        ``(state_matrix, normalizer_vector)`` where
+        ``state_matrix`` is (batch, heads, head_dim, head_dim) and
+        ``normalizer_vector`` is (batch, heads, head_dim).
+
+        Returns ``(output, present)`` where ``present`` is the same tuple for
+        the final position (or None when ``use_cache`` is False).
         """
         batch, seq_len, _ = hidden_states.shape
 
@@ -71,19 +70,64 @@ class GatedDeltaNet(nn.Module):
         k = k.view(batch, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
         v = v.view(batch, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
 
-        q, k = self.rotary(q, k, position_ids)
+        # DeltaNet uses NoPE: no positional encoding.
+        q = self.qk_norm.q_norm(q)
+        k = self.qk_norm.k_norm(k)
 
-        # Mask out padded positions so they contribute nothing.
+        # Mask out padded positions so they contribute nothing to the state.
         if attention_mask is not None:
-            mask = attention_mask.to(q.dtype).unsqueeze(1).unsqueeze(-1)  # (b, 1, s, 1)
+            mask = self._bool_mask(attention_mask, seq_len).to(q.dtype)
+            mask = mask.unsqueeze(1).unsqueeze(-1)  # (b, 1, s, 1)
             k = k * mask
             v = v * mask
 
-        # Per-head decay gate in (0, 1).
+        # Per-head decay gate beta_t in (0, 1).
         beta = torch.sigmoid(self.beta_proj(hidden_states))  # (batch, seq, heads)
         beta = beta.transpose(1, 2).unsqueeze(-1)  # (batch, heads, seq, 1)
 
-        # Parallel delta-rule scan.
+        if past_key_value is not None and seq_len == 1:
+            # True recurrent streaming step: consume previous state.
+            output, present = self._recurrent_step(q, k, v, beta, past_key_value)
+        else:
+            # Parallel scan over the full sequence (training / prefill).
+            output, present = self._parallel_scan(q, k, v, beta)
+
+        # Merge heads.
+        output = output.transpose(1, 2).contiguous().view(batch, seq_len, self.all_head_size)
+
+        # Output gate per head.
+        gate = torch.sigmoid(self.gate_proj(hidden_states))  # (batch, seq, heads)
+        gate = gate.transpose(1, 2).unsqueeze(-1)  # (batch, heads, seq, 1)
+        output = output.view(batch, seq_len, self.num_heads, self.head_dim)
+        output = output * gate
+        output = output.contiguous().view(batch, seq_len, self.all_head_size)
+
+        output = self.o_proj(output)
+
+        return output, present if use_cache else None
+
+    # ------------------------------------------------------------------ recurrent step (streaming)
+    def _recurrent_step(self, q, k, v, beta, past):
+        """Single-token recurrent step.
+
+        q, k, v: (batch, heads, 1, head_dim)
+        beta: (batch, heads, 1, 1)
+        past: (state_matrix, normalizer_vector)
+        """
+        state_past, z_past = past  # (b, h, d, d), (b, h, d)
+        state_new = beta * state_past + k.unsqueeze(-1) * v.unsqueeze(-2)  # (b, h, d, d)
+        z_new = beta * z_past.unsqueeze(-1) + k  # (b, h, d)
+
+        o = torch.einsum("bhsd,bhsed->bhse", q, state_new)  # (b, h, 1, d)
+        denom = torch.einsum("bhsd,bhsd->bhs", q, z_new).unsqueeze(-1) + self.eps  # (b, h, 1, 1)
+        o = o / denom
+        return o, (state_new, z_new.squeeze(-1))
+
+    # ------------------------------------------------------------------ parallel scan (training / prefill)
+    def _parallel_scan(self, q, k, v, beta):
+        """Fully parallel delta-rule scan over the full sequence."""
+        batch, _, seq_len, _ = q.shape
+
         log_beta = torch.log(beta + 1e-8)  # (batch, heads, seq, 1)
         cum_log_beta = torch.cumsum(log_beta, dim=2)
 
@@ -96,8 +140,8 @@ class GatedDeltaNet(nn.Module):
         prefix_w_outer = torch.cumsum(w_outer, dim=2)
         state = exp_cum.unsqueeze(-1) * prefix_w_outer  # (b, h, s, d, d)
 
-        # Output: o_t = q_t @ S_t  -> (batch, heads, seq, head_dim)
-        o = torch.einsum("bhsd,bhsed->bhse", q, state)
+        # Output: o_t = q_t @ S_t
+        o = torch.einsum("bhsd,bhsed->bhse", q, state)  # (b, h, s, d)
 
         # Normalizer: z_t = exp(cum[t]) * cumsum(exp(-cum) * k)[t]
         w_k = w * k  # (b, h, s, d)
@@ -107,19 +151,15 @@ class GatedDeltaNet(nn.Module):
         denom = torch.einsum("bhsd,bhsd->bhs", q, z).unsqueeze(-1) + self.eps  # (b, h, s, 1)
         o = o / denom
 
-        # Merge heads.
-        o = o.transpose(1, 2).contiguous().view(batch, seq_len, self.all_head_size)
+        # Final recurrent state for the last position.
+        final_state = state[:, :, -1, :, :]  # (b, h, d, d)
+        final_z = z[:, :, -1, :]  # (b, h, d)
+        return o, (final_state, final_z)
 
-        # Output gate per head.
-        gate = torch.sigmoid(self.gate_proj(hidden_states))  # (batch, seq, heads)
-        gate = gate.transpose(1, 2).unsqueeze(-1)  # (batch, heads, seq, 1)
-        o = o.view(batch, seq_len, self.num_heads, self.head_dim)
-        o = o * gate
-        o = o.contiguous().view(batch, seq_len, self.all_head_size)
-
-        output = self.o_proj(o)
-
-        # Final recurrent state for streaming inference.
-        final_state = state[:, :, -1, :, :] if seq_len > 0 else None
-
-        return output, final_state
+    # ------------------------------------------------------------------ helpers
+    @staticmethod
+    def _bool_mask(attention_mask, seq_len):
+        """Coerce attention_mask to a boolean (batch, seq_len) mask."""
+        if attention_mask.dtype == torch.bool:
+            return attention_mask
+        return attention_mask > 0

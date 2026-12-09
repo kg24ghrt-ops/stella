@@ -9,11 +9,14 @@ Uses Pre-RMSNorm, QK-Norm, partial RoPE / NoPE, SwiGLU FFN, tied embeddings,
 and no linear biases.
 """
 
+import math
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from transformers import PreTrainedModel
 
+from .attention_utils import make_causal_mask, to_bool_mask
 from .causal_config import StellaCausalLMConfig
 from .deltanet import GatedDeltaNet
 from .gqa import GroupedQueryAttention
@@ -97,6 +100,7 @@ class StellaCausalLM(PreTrainedModel):
         else:
             self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
 
+        self.gradient_checkpointing = False
         self.post_init()
 
     def get_input_embeddings(self):
@@ -106,9 +110,40 @@ class StellaCausalLM(PreTrainedModel):
         self.embed_tokens = value
 
     def _tie_weights(self):
-        if self.config.tie_embeddings and self.lm_head is None:
-            # Tied: logits computed as hidden @ embed_tokens.weight^T in forward.
-            pass
+        # Tied: logits computed as hidden @ embed_tokens.weight^T in forward.
+        # lm_head stays None when tying, so there is nothing to copy.
+        pass
+
+    def gradient_checkpointing_enable(self):
+        self.gradient_checkpointing = True
+
+    def gradient_checkpointing_disable(self):
+        self.gradient_checkpointing = False
+
+    def _init_weights(self, module):
+        std = self.config.initializer_range
+        if isinstance(module, nn.Linear):
+            module.weight.data.normal_(mean=0.0, std=std)
+            if getattr(module, "_is_output_proj", False):
+                # Scale residual/output projections for stable deep training.
+                module.weight.data.normal_(mean=0.0, std=std / math.sqrt(2 * self.config.num_hidden_layers))
+            if module.bias is not None:
+                module.bias.data.zero_()
+        elif isinstance(module, nn.Embedding):
+            module.weight.data.normal_(mean=0.0, std=std)
+            if module.padding_idx is not None:
+                module.weight.data[module.padding_idx].zero_()
+        elif isinstance(module, RMSNorm):
+            module.weight.data.fill_(1.0)
+
+    def _build_causal_mask(self, q_len, kv_len, attention_mask, device, prefix_len=0):
+        return make_causal_mask(
+            q_len=q_len,
+            kv_len=kv_len,
+            attention_mask=attention_mask,
+            device=device,
+            prefix_len=prefix_len,
+        )
 
     def forward(
         self,
@@ -134,16 +169,30 @@ class StellaCausalLM(PreTrainedModel):
 
         hidden_states = inputs_embeds
 
+        attention_mask = to_bool_mask(attention_mask)
+
         presents = ()
         for layer_idx, layer in enumerate(self.layers):
             layer_past = past_key_values[layer_idx] if past_key_values is not None else None
-            hidden_states, present = layer(
-                hidden_states,
-                attention_mask=attention_mask,
-                position_ids=position_ids,
-                past_key_value=layer_past,
-                use_cache=use_cache,
-            )
+
+            if self.gradient_checkpointing and self.training:
+                hidden_states, present = torch.utils.checkpoint.checkpoint(
+                    layer,
+                    hidden_states,
+                    attention_mask,
+                    position_ids,
+                    layer_past,
+                    use_cache,
+                    use_reentrant=False,
+                )
+            else:
+                hidden_states, present = layer(
+                    hidden_states,
+                    attention_mask=attention_mask,
+                    position_ids=position_ids,
+                    past_key_value=layer_past,
+                    use_cache=use_cache,
+                )
             presents = presents + (present,)
 
         hidden_states = self.norm(hidden_states)

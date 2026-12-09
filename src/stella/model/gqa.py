@@ -3,12 +3,19 @@
 Fewer key/value heads than query heads (e.g. 8 query -> 2 KV), reducing KV-cache
 size versus MHA while retaining most of the quality. Falls back to MHA when
 ``num_kv_heads == num_query_heads``.
+
+Cache contract:
+    ``past_key_value`` is ``None`` or a tuple ``(k_cache, v_cache)`` where each
+    is ``(batch, num_kv_heads, prev_seq, head_dim)`` holding the *un-expanded*
+    KV heads for previously processed positions. ``present`` (when ``use_cache``)
+    is the same tuple for the current block.
 """
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from .attention_utils import make_causal_mask, to_bool_mask
 from .rmsnorm import QKNorm
 from .rope import RotaryEmbedding
 
@@ -33,6 +40,7 @@ class GroupedQueryAttention(nn.Module):
         self.k_proj = nn.Linear(config.hidden_size, self.num_kv_heads * self.qk_head_dim, bias=False)
         self.v_proj = nn.Linear(config.hidden_size, self.num_kv_heads * self.v_head_dim, bias=False)
         self.o_proj = nn.Linear(self.num_heads * self.v_head_dim, config.hidden_size, bias=False)
+        self.o_proj._is_output_proj = True
 
         self.qk_norm = QKNorm(self.qk_head_dim, eps=config.norm_eps)
         self.rotary = RotaryEmbedding(
@@ -47,14 +55,15 @@ class GroupedQueryAttention(nn.Module):
         hidden_states: torch.Tensor,
         attention_mask: torch.Tensor = None,
         position_ids: torch.Tensor = None,
-        past_key_value: torch.Tensor = None,
+        past_key_value=None,
         use_cache: bool = False,
     ):
         """Args:
         hidden_states: (batch, seq_len, hidden_size)
-        attention_mask: (batch, seq_len) bool
-        position_ids: (batch, seq_len)
-        past_key_value: tuple (k_cache, v_cache) each (batch, kv_heads, prev_seq, head_dim)
+        attention_mask: (batch, seq_len) bool, True = valid token
+        position_ids: (batch, seq_len) absolute positions for RoPE
+        past_key_value: tuple (k_cache, v_cache) each
+            (batch, num_kv_heads, prev_seq, head_dim) or None
         use_cache: whether to return updated cache
         Returns:
             output: (batch, seq_len, hidden_size)
@@ -62,52 +71,69 @@ class GroupedQueryAttention(nn.Module):
         """
         batch, seq_len, _ = hidden_states.shape
 
+        prefix_len = 0
+        if past_key_value is not None:
+            prefix_len = past_key_value[0].shape[2]
+
+        # Offset positions by the cached prefix length.
+        if position_ids is None:
+            position_ids = (
+                torch.arange(prefix_len, prefix_len + seq_len, device=hidden_states.device)
+                .unsqueeze(0)
+                .expand(batch, -1)
+            )
+        else:
+            position_ids = position_ids + prefix_len
+
         q = self.q_proj(hidden_states).view(batch, seq_len, self.num_heads, self.qk_head_dim).transpose(1, 2)
         k = self.k_proj(hidden_states).view(batch, seq_len, self.num_kv_heads, self.qk_head_dim).transpose(1, 2)
         v = self.v_proj(hidden_states).view(batch, seq_len, self.num_kv_heads, self.v_head_dim).transpose(1, 2)
 
-        if past_key_value is not None:
+        # Prepend cached prefix (un-expanded KV heads).
+        if past_key_value is not None and prefix_len > 0:
             past_k, past_v = past_key_value
             k = torch.cat([past_k, k], dim=2)
             v = torch.cat([past_v, v], dim=2)
-            if position_ids is not None:
-                prefix_len = past_k.shape[2]
-                full_pos = torch.cat(
-                    [
-                        torch.arange(prefix_len, device=position_ids.device).unsqueeze(0).expand(batch, -1),
-                        position_ids + prefix_len,
-                    ],
-                    dim=1,
-                )
-                position_ids = full_pos
 
         q, k = self.rotary(q, k, position_ids)
 
         q = self.qk_norm.q_norm(q)
         k = self.qk_norm.k_norm(k)
 
-        # Expand KV heads to match query heads (no copy via expand).
+        # Expand KV heads to match query heads at attention time (no copy).
         k = k.repeat_interleave(self.num_queries_per_kv, dim=1)
         v = v.repeat_interleave(self.num_queries_per_kv, dim=1)
 
         full_seq = k.shape[2]
-        causal_mask = torch.tril(torch.ones(full_seq, full_seq, device=q.device)).bool()
-        if attention_mask is not None:
-            if past_key_value is not None:
-                prefix_len = past_key_value[0].shape[2]
-                prefix_mask = torch.ones(batch, prefix_len, device=q.device, dtype=attention_mask.dtype)
-                attention_mask = torch.cat([prefix_mask.bool(), attention_mask], dim=1)
-            pad_mask = attention_mask.unsqueeze(1) & attention_mask.unsqueeze(2)
-            causal_mask = causal_mask.unsqueeze(0) & pad_mask
-        attn_mask = causal_mask.unsqueeze(1)
+        kv_attention_mask = to_bool_mask(attention_mask)
+        if past_key_value is not None and prefix_len > 0:
+            prefix_mask = torch.ones(batch, prefix_len, device=hidden_states.device, dtype=torch.bool)
+            if kv_attention_mask is not None:
+                kv_attention_mask = torch.cat([prefix_mask, kv_attention_mask], dim=1)
+            else:
+                kv_attention_mask = prefix_mask
+
+        attn_mask = make_causal_mask(
+            q_len=seq_len,
+            kv_len=full_seq,
+            attention_mask=kv_attention_mask,
+            device=q.device,
+            prefix_len=prefix_len,
+        )
 
         output = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, dropout_p=0.0, is_causal=False)
 
         output = output.transpose(1, 2).contiguous().view(batch, seq_len, self.num_heads * self.v_head_dim)
         output = self.o_proj(output)
 
+        # Cache the un-expanded KV heads for the full history.
         if use_cache:
-            present = (k, v)
+            k_full = k.view(batch, self.num_heads, full_seq, self.v_head_dim)
+            v_full = v.view(batch, self.num_heads, full_seq, self.v_head_dim)
+            # Un-expand: take every num_queries_per_kv-th head.
+            k_cache = k_full[:, :: self.num_queries_per_kv, :, :].contiguous()
+            v_cache = v_full[:, :: self.num_queries_per_kv, :, :].contiguous()
+            present = (k_cache, v_cache)
         else:
             present = None
 
