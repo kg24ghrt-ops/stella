@@ -76,7 +76,13 @@ class GatedDeltaNet(nn.Module):
 
         # Mask out padded positions so they contribute nothing to the state.
         if attention_mask is not None:
-            mask = self._bool_mask(attention_mask, seq_len).to(q.dtype)
+            mask = self._bool_mask(attention_mask).to(q.dtype)
+            # Mask must cover the current block (seq_len). If a longer mask
+            # (prefix + current) is passed, slice to the current block.
+            if mask.shape[-1] > seq_len:
+                mask = mask[..., -seq_len:]
+            elif mask.shape[-1] < seq_len:
+                raise ValueError(f"attention_mask length {mask.shape[-1]} < seq_len {seq_len}")
             mask = mask.unsqueeze(1).unsqueeze(-1)  # (b, 1, s, 1)
             k = k * mask
             v = v * mask
@@ -164,41 +170,50 @@ class GatedDeltaNet(nn.Module):
 
     # ------------------------------------------------------------------ parallel scan (training / prefill)
     def _parallel_scan(self, q, k, v, beta):
-        """Fully parallel delta-rule scan over the full sequence."""
+        """Fully parallel delta-rule scan over the full sequence.
+
+        Numerically stable formulation: instead of computing
+        exp(cum_log_beta) and exp(-cum_log_beta) directly (which overflow
+        for long sequences), we shift by the final cumulative log beta so
+        all exponentials are <= 1. The shift factor cancels out in the
+        output and the cached state is unchanged.
+        """
         batch, _, seq_len, _ = q.shape
 
         log_beta = torch.log(beta + 1e-8)  # (batch, heads, seq, 1)
         cum_log_beta = torch.cumsum(log_beta, dim=2)
 
-        w = torch.exp(-cum_log_beta)  # (batch, heads, seq, 1)
-        exp_cum = torch.exp(cum_log_beta)  # (batch, heads, seq, 1)
+        # Shift by the final cumulative log beta so all exps are <= 1.
+        shift = cum_log_beta[:, :, -1:, :]  # (batch, heads, 1, 1)
+        w = torch.exp(shift - cum_log_beta)  # <= 1, no overflow
 
         # State matrix: S_t = exp(cum[t]) * cumsum(exp(-cum) * (k ⊗ v))[t]
+        # With shift: S_t = cumsum(w * (k ⊗ v))[t] (shift cancels in output).
         outer = k.unsqueeze(-1) * v.unsqueeze(-2)  # (b, h, s, d, d)
-        w_outer = w.unsqueeze(-1) * outer  # (b, h, s, d, d)
-        prefix_w_outer = torch.cumsum(w_outer, dim=2)
-        state = exp_cum.unsqueeze(-1) * prefix_w_outer  # (b, h, s, d, d)
+        state = torch.cumsum(w.unsqueeze(-1) * outer, dim=2)  # (b, h, s, d, d)
 
         # Output: o_t = q_t @ S_t
         o = torch.einsum("bhsd,bhsed->bhse", q, state)  # (b, h, s, d)
 
         # Normalizer: z_t = exp(cum[t]) * cumsum(exp(-cum) * k)[t]
+        # With shift: z_t = cumsum(w * k)[t] (shift cancels in output).
         w_k = w * k  # (b, h, s, d)
-        prefix_w_k = torch.cumsum(w_k, dim=2)
-        z = exp_cum * prefix_w_k  # (b, h, s, d)
+        z = torch.cumsum(w_k, dim=2)  # (b, h, s, d)
 
-        denom = torch.einsum("bhsd,bhsd->bhs", q, z).unsqueeze(-1) + self.eps  # (b, h, s, 1)
+        # Denominator: q_t @ z_t. Clamp near-zero to avoid NaN.
+        denom = torch.einsum("bhsd,bhsd->bhs", q, z).unsqueeze(-1)  # (b, h, s, 1)
+        denom = torch.where(denom.abs() < self.eps, self.eps, denom)
         o = o / denom
 
-        # Final recurrent state for the last position.
+        # Final recurrent state for the last position (= actual S_last, z_last).
         final_state = state[:, :, -1, :, :]  # (b, h, d, d)
         final_z = z[:, :, -1, :]  # (b, h, d)
         return o, (final_state, final_z)
 
     # ------------------------------------------------------------------ helpers
     @staticmethod
-    def _bool_mask(attention_mask, seq_len):
-        """Coerce attention_mask to a boolean (batch, seq_len) mask."""
+    def _bool_mask(attention_mask: torch.Tensor) -> torch.BoolTensor:
+        """Coerce attention_mask to a boolean mask (True = valid token)."""
         if attention_mask.dtype == torch.bool:
             return attention_mask
         return attention_mask > 0

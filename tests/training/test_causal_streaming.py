@@ -306,6 +306,56 @@ def test_gqa_single_token_step_matches_full():
     )
 
 
+def test_gqa_cache_with_attention_mask_none():
+    """GQA with cache and attention_mask=None must not crash (shape mismatch)."""
+    cfg = _tiny_config(delta_layer_frac=0.0, attn_type="gqa", num_kv_heads=2)
+    layer = GroupedQueryAttention(cfg, layer_idx=0)
+    layer.eval()
+
+    batch, prefix, chunk = 2, 3, 2
+    full_hidden = torch.randn(batch, prefix + chunk, cfg.hidden_size)
+
+    with torch.no_grad():
+        _, present_prefix = layer(
+            hidden_states=full_hidden[:, :prefix, :],
+            attention_mask=None,
+            use_cache=True,
+        )
+        out_chunk, _ = layer(
+            hidden_states=full_hidden[:, prefix:, :],
+            attention_mask=None,
+            past_key_value=present_prefix,
+            use_cache=False,
+        )
+    assert out_chunk.shape == (batch, chunk, cfg.hidden_size)
+    assert torch.isfinite(out_chunk).all()
+
+
+def test_mla_cache_with_attention_mask_none():
+    """MLA with cache and attention_mask=None must not crash (shape mismatch)."""
+    cfg = _tiny_config(delta_layer_frac=0.0, attn_type="mla")
+    layer = MultiheadLatentAttention(cfg, layer_idx=0)
+    layer.eval()
+
+    batch, prefix, chunk = 2, 3, 2
+    full_hidden = torch.randn(batch, prefix + chunk, cfg.hidden_size)
+
+    with torch.no_grad():
+        _, present_prefix = layer(
+            hidden_states=full_hidden[:, :prefix, :],
+            attention_mask=None,
+            use_cache=True,
+        )
+        out_chunk, _ = layer(
+            hidden_states=full_hidden[:, prefix:, :],
+            attention_mask=None,
+            past_key_value=present_prefix,
+            use_cache=False,
+        )
+    assert out_chunk.shape == (batch, chunk, cfg.hidden_size)
+    assert torch.isfinite(out_chunk).all()
+
+
 def test_mla_cache_with_past_matches_full():
     """MLA chunk with past cache must equal full recompute."""
     cfg = _tiny_config(delta_layer_frac=0.0, attn_type="mla")

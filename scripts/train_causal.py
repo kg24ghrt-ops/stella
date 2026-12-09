@@ -14,6 +14,8 @@ import sys
 import time
 from pathlib import Path
 
+import yaml
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import torch
@@ -94,6 +96,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--logging-steps", type=int, default=10)
     parser.add_argument("--save-steps", type=int, default=500)
     parser.add_argument("--save-total-limit", type=int, default=3)
+    parser.add_argument("--config", type=str, default=None, help="YAML config file (overridden by CLI flags).")
     return parser
 
 
@@ -109,7 +112,19 @@ def get_cosine_schedule_with_warmup(optimizer, num_warmup_steps, num_training_st
 
 def main(argv=None) -> int:
     parser = build_parser()
+    # Capture defaults so we can tell which CLI flags were explicitly set.
+    defaults = {a.dest: a.default for a in parser._actions if a.dest != "help"}
     args = parser.parse_args(argv)
+
+    # Load YAML config if provided; CLI flags override YAML values.
+    if args.config:
+        with open(args.config, "r", encoding="utf-8") as f:
+            yaml_config = yaml.safe_load(f) or {}
+        for key, value in yaml_config.items():
+            cli_key = key.replace("_", "-")
+            if cli_key in defaults and getattr(args, cli_key) == defaults[cli_key]:
+                # Only override if the CLI flag is still at its default.
+                setattr(args, cli_key, value)
 
     # Resolve device.
     if args.device == "cuda":
@@ -137,7 +152,7 @@ def main(argv=None) -> int:
         print(f"Trained tokenizer vocab_size={tokenizer.vocab_size}", flush=True)
 
     config = StellaCausalLMConfig(
-        vocab_size=args.vocab_size,
+        vocab_size=tokenizer.vocab_size,
         hidden_size=args.hidden_size,
         num_hidden_layers=args.num_layers,
         num_query_heads=args.num_query_heads,
@@ -204,6 +219,9 @@ def main(argv=None) -> int:
     model.train()
     t0 = time.time()
 
+    # Micro-steps accumulated since the last optimizer step.
+    accum_steps = 0
+
     while global_step < args.max_steps:
         for batch in train_loader:
             input_ids = batch["input_ids"].to(device)
@@ -227,7 +245,6 @@ def main(argv=None) -> int:
                             f"Too many non-finite losses ({nan_count}) in early training; stopping to avoid diverging."
                         )
                     optimizer.zero_grad()
-                    global_step += 1
                     continue
                 loss.backward()
             else:
@@ -235,7 +252,9 @@ def main(argv=None) -> int:
                 loss = out["loss"] / args.gradient_accumulation_steps
                 loss.backward()
 
-            if (global_step + 1) % args.gradient_accumulation_steps == 0:
+            accum_steps += 1
+
+            if accum_steps % args.gradient_accumulation_steps == 0:
                 # bf16 needs no unscale_/GradScaler; clip and step directly.
                 if args.max_grad_norm is not None:
                     torch.nn.utils.clip_grad_norm_(model.parameters(), args.max_grad_norm)
@@ -243,6 +262,7 @@ def main(argv=None) -> int:
                 if scheduler:
                     scheduler.step()
                 optimizer.zero_grad()
+                accum_steps = 0
                 global_step += 1
 
                 if global_step % args.logging_steps == 0:
@@ -270,6 +290,9 @@ def main(argv=None) -> int:
 
                 if global_step >= args.max_steps:
                     break
+
+        if global_step >= args.max_steps:
+            break
 
     # Final save.
     model.save_pretrained(args.output_dir)

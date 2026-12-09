@@ -118,13 +118,15 @@ class GroupedQueryAttention(nn.Module):
         v = v.repeat_interleave(self.num_queries_per_kv, dim=1)
 
         full_seq = k.shape[2]
-        kv_attention_mask = to_bool_mask(attention_mask)
+        # Build a key/value mask covering the full sequence (prefix + current).
         if past_key_value is not None and prefix_len > 0:
             prefix_mask = torch.ones(batch, prefix_len, device=hidden_states.device, dtype=torch.bool)
-            if kv_attention_mask is not None:
-                kv_attention_mask = torch.cat([prefix_mask, kv_attention_mask], dim=1)
+            if attention_mask is not None:
+                kv_attention_mask = torch.cat([prefix_mask, to_bool_mask(attention_mask)], dim=1)
             else:
-                kv_attention_mask = prefix_mask
+                kv_attention_mask = torch.ones(batch, full_seq, device=hidden_states.device, dtype=torch.bool)
+        else:
+            kv_attention_mask = to_bool_mask(attention_mask)
 
         attn_mask = make_causal_mask(
             q_len=seq_len,

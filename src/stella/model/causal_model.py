@@ -164,9 +164,6 @@ class StellaCausalLM(PreTrainedModel):
 
         batch, seq_len = inputs_embeds.shape[:2]
 
-        if position_ids is None:
-            position_ids = torch.arange(seq_len, device=inputs_embeds.device).unsqueeze(0).expand(batch, -1)
-
         hidden_states = inputs_embeds
 
         attention_mask = to_bool_mask(attention_mask)
@@ -213,7 +210,7 @@ class StellaCausalLM(PreTrainedModel):
             # Next-token prediction: shift labels left by one.
             shift_logits = logits[..., :-1, :].contiguous()
             shift_labels = labels[..., 1:].contiguous()
-            loss_fct = nn.CrossEntropyLoss(ignore_index=self.padding_idx)
+            loss_fct = nn.CrossEntropyLoss(ignore_index=-100)
             loss = loss_fct(shift_logits.view(-1, self.vocab_size), shift_labels.view(-1))
 
         if not return_dict:

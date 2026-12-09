@@ -18,7 +18,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .attention_utils import make_causal_mask
+from .attention_utils import make_causal_mask, to_bool_mask
 from .rmsnorm import QKNorm
 from .rope import RotaryEmbedding
 
@@ -139,17 +139,15 @@ class MultiheadLatentAttention(nn.Module):
         k = self.qk_norm.k_norm(k)
 
         full_seq = k.shape[2]
-        kv_attention_mask = None
+        # Build a key/value mask covering the full sequence (prefix + current).
         if past_key_value is not None and prefix_len > 0:
-            # Extend the current attention mask to cover the cached prefix
-            # (all cached positions are valid).
             prefix_mask = torch.ones(batch, prefix_len, device=hidden_states.device, dtype=torch.bool)
             if attention_mask is not None:
-                kv_attention_mask = torch.cat([prefix_mask, attention_mask.bool()], dim=1)
+                kv_attention_mask = torch.cat([prefix_mask, to_bool_mask(attention_mask)], dim=1)
             else:
-                kv_attention_mask = prefix_mask
-        elif attention_mask is not None:
-            kv_attention_mask = attention_mask.bool()
+                kv_attention_mask = torch.ones(batch, full_seq, device=hidden_states.device, dtype=torch.bool)
+        else:
+            kv_attention_mask = to_bool_mask(attention_mask)
 
         attn_mask = make_causal_mask(
             q_len=seq_len,
