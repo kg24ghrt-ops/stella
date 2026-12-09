@@ -335,15 +335,17 @@ class Trainer:
         total_loss = 0.0
         steps_in_epoch = 0
 
-        # Optional mixed precision (fp16) on CUDA.
-        use_amp = self.args.fp16 and self.device.type == "cuda"
-        scaler = torch.amp.GradScaler("cuda") if use_amp else None
+        # Optional mixed precision on CUDA. bf16 is numerically stable without
+        # a loss scaler (unlike fp16), so no GradScaler is needed for bf16.
+        use_amp = (self.args.fp16 or self.args.bf16) and self.device.type == "cuda"
+        amp_dtype = torch.bfloat16 if self.args.bf16 else torch.float16
+        scaler = torch.amp.GradScaler("cuda") if (use_amp and self.args.fp16) else None
 
         while self.global_step < self.args.max_steps:
             for step, batch in enumerate(train_dataloader):
                 batch = {k: v.to(self.device) for k, v in batch.items()}
                 if use_amp:
-                    with torch.amp.autocast("cuda"):
+                    with torch.amp.autocast("cuda", dtype=amp_dtype):
                         outputs = self.model(**batch, num_passes=self.args.num_recurrent_passes)
                         loss = outputs.loss
                 else:
@@ -356,7 +358,7 @@ class Trainer:
                 # under-reported by the accumulation factor.
                 true_loss = loss.detach().item()
                 loss = loss / self.args.gradient_accumulation_steps
-                if use_amp:
+                if use_amp and self.args.fp16:
                     scaler.scale(loss).backward()
                 else:
                     loss.backward()
@@ -366,7 +368,7 @@ class Trainer:
                 self.stage_step += 1
 
                 if (step + 1) % self.args.gradient_accumulation_steps == 0:
-                    if use_amp:
+                    if use_amp and self.args.fp16:
                         scaler.unscale_(self.optimizer)
                         if self.args.max_grad_norm is not None:
                             torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.args.max_grad_norm)

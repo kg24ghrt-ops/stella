@@ -88,7 +88,8 @@ def build_parser() -> argparse.ArgumentParser:
     # Runtime
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", type=str, choices=["auto", "cpu", "cuda"], default="auto")
-    parser.add_argument("--fp16", action="store_true")
+    parser.add_argument("--fp16", action="store_true", help="Use fp16 mixed precision (CUDA only).")
+    parser.add_argument("--bf16", action="store_true", help="Use bf16 mixed precision (CUDA only).")
     parser.add_argument("--output-dir", type=str, default="./outputs")
     parser.add_argument("--logging-steps", type=int, default=10)
     parser.add_argument("--save-steps", type=int, default=500)
@@ -190,8 +191,10 @@ def main(argv=None) -> int:
     else:
         scheduler = None
 
-    use_amp = args.fp16 and device.type == "cuda"
-    scaler = torch.amp.GradScaler("cuda") if use_amp else None
+    use_amp = args.bf16 and device.type == "cuda"
+    amp_dtype = torch.bfloat16 if use_amp else None
+    # bf16 is numerically stable without a loss scaler, so no GradScaler is
+    # needed (unlike fp16).
     # Watch for NaNs during early training (first 200 optimizer steps).
     nan_watch_steps = 200
     nan_count = 0
@@ -207,7 +210,7 @@ def main(argv=None) -> int:
             labels = input_ids.clone()
 
             if use_amp:
-                with torch.amp.autocast("cuda", dtype=torch.float16):
+                with torch.amp.autocast("cuda", dtype=amp_dtype):
                     out = model(input_ids=input_ids, labels=labels)
                     loss = out["loss"] / args.gradient_accumulation_steps
                 # Watch for NaN loss in early training.
@@ -226,43 +229,17 @@ def main(argv=None) -> int:
                     optimizer.zero_grad()
                     global_step += 1
                     continue
-                scaler.scale(loss).backward()
+                loss.backward()
             else:
                 out = model(input_ids=input_ids, labels=labels)
                 loss = out["loss"] / args.gradient_accumulation_steps
                 loss.backward()
 
             if (global_step + 1) % args.gradient_accumulation_steps == 0:
-                if use_amp:
-                    scaler.unscale_(optimizer)
-                    # NaN / Inf watch: skip this optimizer step if grads are bad.
-                    has_bad_grads = False
-                    if global_step < nan_watch_steps:
-                        for p in model.parameters():
-                            if p.grad is not None and not torch.isfinite(p.grad).all():
-                                has_bad_grads = True
-                                break
-                        if has_bad_grads:
-                            nan_count += 1
-                            if nan_count <= 5:
-                                print(
-                                    f"WARNING: non-finite grads at step {global_step}; "
-                                    f"skipping optimizer step (nan_count={nan_count})",
-                                    flush=True,
-                                )
-                            optimizer.zero_grad()
-                            if scheduler:
-                                scheduler.step()
-                            global_step += 1
-                            continue
-                    if args.max_grad_norm is not None:
-                        torch.nn.utils.clip_grad_norm_(model.parameters(), args.max_grad_norm)
-                    scaler.step(optimizer)
-                    scaler.update()
-                else:
-                    if args.max_grad_norm is not None:
-                        torch.nn.utils.clip_grad_norm_(model.parameters(), args.max_grad_norm)
-                    optimizer.step()
+                # bf16 needs no unscale_/GradScaler; clip and step directly.
+                if args.max_grad_norm is not None:
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), args.max_grad_norm)
+                optimizer.step()
                 if scheduler:
                     scheduler.step()
                 optimizer.zero_grad()
