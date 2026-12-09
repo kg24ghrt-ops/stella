@@ -208,7 +208,7 @@ class StellaCausalLM(PreTrainedModel):
         loss = None
         if labels is not None:
             # Next-token prediction: shift labels left by one.
-            shift_logits = logits[..., :-1, :].contiguous()
+            shift_logits = logits[..., :-1, :].contiguous().float()
             shift_labels = labels[..., 1:].contiguous()
             loss_fct = nn.CrossEntropyLoss(ignore_index=-100)
             loss = loss_fct(shift_logits.view(-1, self.vocab_size), shift_labels.view(-1))

@@ -27,7 +27,7 @@ class RMSNorm(nn.Module):
         hidden_states = hidden_states.to(torch.float32)
         variance = hidden_states.pow(2).mean(dim=-1, keepdim=True)
         hidden_states = hidden_states * torch.rsqrt(variance + self.eps)
-        return self.weight * hidden_states.to(input_dtype)
+        return self.weight.to(input_dtype) * hidden_states.to(input_dtype)
 
 
 class QKNorm(nn.Module):

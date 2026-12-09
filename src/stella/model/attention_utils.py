@@ -34,6 +34,10 @@ def make_causal_mask(
     if device is None:
         device = torch.device("cpu")
 
+    # Ensure attention_mask is on the right device before combining.
+    if attention_mask is not None:
+        attention_mask = attention_mask.to(device)
+
     # Causal: query i (offset by prefix_len) attends to key j <= prefix_len + i.
     q_idx = torch.arange(prefix_len, prefix_len + q_len, device=device).unsqueeze(1)  # (q, 1)
     k_idx = torch.arange(kv_len, device=device).unsqueeze(0)  # (1, kv)
@@ -48,7 +52,7 @@ def make_causal_mask(
     else:
         mask = causal.unsqueeze(0).unsqueeze(0).expand(batch, 1, q_len, kv_len)
 
-    return mask.to(device)
+    return mask
 
 
 def to_bool_mask(attention_mask: torch.Tensor) -> torch.BoolTensor:

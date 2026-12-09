@@ -110,6 +110,30 @@ def get_cosine_schedule_with_warmup(optimizer, num_warmup_steps, num_training_st
     return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda, last_epoch)
 
 
+def evaluate(model, eval_loader, device, use_amp, amp_dtype):
+    """Run evaluation on the validation set, returning average loss."""
+    model.eval()
+    total_loss = 0.0
+    total_tokens = 0
+    with torch.no_grad():
+        for batch in eval_loader:
+            input_ids = batch["input_ids"].to(device)
+            labels = input_ids.clone()
+            if use_amp:
+                with torch.amp.autocast("cuda", dtype=amp_dtype):
+                    out = model(input_ids=input_ids, labels=labels)
+                    loss = out["loss"]
+            else:
+                out = model(input_ids=input_ids, labels=labels)
+                loss = out["loss"]
+            batch_size = input_ids.shape[0]
+            seq_len = input_ids.shape[1]
+            total_loss += loss.item() * batch_size * seq_len
+            total_tokens += batch_size * seq_len
+    model.train()
+    return total_loss / max(1, total_tokens)
+
+
 def main(argv=None) -> int:
     parser = build_parser()
     # Capture defaults so we can tell which CLI flags were explicitly set.
@@ -120,11 +144,18 @@ def main(argv=None) -> int:
     if args.config:
         with open(args.config, "r", encoding="utf-8") as f:
             yaml_config = yaml.safe_load(f) or {}
+        # Map YAML keys to argparse dest names for known mismatches.
+        yaml_to_dest = {
+            "num_hidden_layers": "num_layers",
+        }
         for key, value in yaml_config.items():
+            # Match against dest names (underscores) used by argparse.
+            dest_key = yaml_to_dest.get(key, key)
             cli_key = key.replace("_", "-")
-            if cli_key in defaults and getattr(args, cli_key) == defaults[cli_key]:
+            target = dest_key if dest_key in defaults else cli_key
+            if target in defaults and getattr(args, target) == defaults[target]:
                 # Only override if the CLI flag is still at its default.
-                setattr(args, cli_key, value)
+                setattr(args, target, value)
 
     # Resolve device.
     if args.device == "cuda":
@@ -178,12 +209,30 @@ def main(argv=None) -> int:
     train_dataset = CausalTextDataset(
         args.train_path, tokenizer, args.block_size, tokenizer.bos_token_id, tokenizer.eos_token_id
     )
+    if len(train_dataset) == 0:
+        raise ValueError(
+            f"Training file {args.train_path} is shorter than block_size={args.block_size}; "
+            "no complete blocks could be created."
+        )
     train_loader = DataLoader(
         train_dataset,
         batch_size=args.per_device_train_batch_size,
         shuffle=True,
         num_workers=0,
     )
+
+    eval_loader = None
+    if args.validation_path:
+        eval_dataset = CausalTextDataset(
+            args.validation_path, tokenizer, args.block_size, tokenizer.bos_token_id, tokenizer.eos_token_id
+        )
+        if len(eval_dataset) > 0:
+            eval_loader = DataLoader(
+                eval_dataset,
+                batch_size=args.per_device_eval_batch_size,
+                shuffle=False,
+                num_workers=0,
+            )
 
     optimizer = torch.optim.AdamW(
         model.parameters(),
@@ -206,10 +255,10 @@ def main(argv=None) -> int:
     else:
         scheduler = None
 
-    use_amp = args.bf16 and device.type == "cuda"
-    amp_dtype = torch.bfloat16 if use_amp else None
-    # bf16 is numerically stable without a loss scaler, so no GradScaler is
-    # needed (unlike fp16).
+    use_amp = (args.fp16 or args.bf16) and device.type == "cuda"
+    amp_dtype = torch.float16 if args.fp16 else torch.bfloat16
+    scaler = torch.amp.GradScaler("cuda") if (args.fp16 and device.type == "cuda") else None
+    # fp16 needs a GradScaler; bf16 is numerically stable without one.
     # Watch for NaNs during early training (first 200 optimizer steps).
     nan_watch_steps = 200
     nan_count = 0
@@ -245,8 +294,12 @@ def main(argv=None) -> int:
                             f"Too many non-finite losses ({nan_count}) in early training; stopping to avoid diverging."
                         )
                     optimizer.zero_grad()
+                    accum_steps = 0
                     continue
-                loss.backward()
+                if args.fp16:
+                    scaler.scale(loss).backward()
+                else:
+                    loss.backward()
             else:
                 out = model(input_ids=input_ids, labels=labels)
                 loss = out["loss"] / args.gradient_accumulation_steps
@@ -255,10 +308,15 @@ def main(argv=None) -> int:
             accum_steps += 1
 
             if accum_steps % args.gradient_accumulation_steps == 0:
-                # bf16 needs no unscale_/GradScaler; clip and step directly.
+                if args.fp16:
+                    scaler.unscale_(optimizer)
                 if args.max_grad_norm is not None:
                     torch.nn.utils.clip_grad_norm_(model.parameters(), args.max_grad_norm)
-                optimizer.step()
+                if args.fp16:
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    optimizer.step()
                 if scheduler:
                     scheduler.step()
                 optimizer.zero_grad()
@@ -273,6 +331,10 @@ def main(argv=None) -> int:
                         f"lr={lr:.8f} elapsed={elapsed:.1f}s",
                         flush=True,
                     )
+
+                if eval_loader is not None and global_step % args.save_steps == 0:
+                    eval_loss = evaluate(model, eval_loader, device, use_amp, amp_dtype)
+                    print(f"global_step={global_step} eval_loss={eval_loss:.4f}", flush=True)
 
                 if global_step % args.save_steps == 0:
                     ckpt_dir = os.path.join(args.output_dir, f"checkpoint-{global_step}")
@@ -297,6 +359,9 @@ def main(argv=None) -> int:
     # Final save.
     model.save_pretrained(args.output_dir)
     tokenizer.save(args.output_dir)
+    if eval_loader is not None:
+        eval_loss = evaluate(model, eval_loader, device, use_amp, amp_dtype)
+        print(f"Final eval_loss={eval_loss:.4f}", flush=True)
     print(f"Training complete. Model saved to {args.output_dir}", flush=True)
     return 0
 

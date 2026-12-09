@@ -87,9 +87,14 @@ class RotaryEmbedding(nn.Module):
         k_seq_len = k.shape[2]
         rotary_dim = int(head_dim * self.partial_rotary_frac)
 
-        max_seq = max(q_seq_len, k_seq_len)
-        if max_seq > self.cos_cached.shape[2]:
-            self._set_cos_sin_cache(max_seq)
+        # Determine the cache size needed: sequence length AND max position id.
+        max_pos = max(q_seq_len, k_seq_len)
+        if q_position_ids is not None:
+            max_pos = max(max_pos, int(q_position_ids.max().item()) + 1)
+        if k_position_ids is not None:
+            max_pos = max(max_pos, int(k_position_ids.max().item()) + 1)
+        if max_pos > self.cos_cached.shape[2]:
+            self._set_cos_sin_cache(max_pos)
 
         def _get_cos_sin(pos_ids, seq_len):
             if pos_ids is None:
@@ -123,3 +128,11 @@ class RotaryEmbedding(nn.Module):
             k_rot = (k * k_cos) + (rotate_half(k) * k_sin)
 
         return q_rot, k_rot
+
+    def half(self):
+        """Keep RoPE cos/sin buffers in fp32 for angle precision."""
+        super().half()
+        self.cos_cached = self.cos_cached.float()
+        self.sin_cached = self.sin_cached.float()
+        self.inv_freq = self.inv_freq.float()
+        return self

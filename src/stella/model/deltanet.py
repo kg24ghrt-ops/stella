@@ -91,6 +91,10 @@ class GatedDeltaNet(nn.Module):
         beta = torch.sigmoid(self.beta_proj(hidden_states))  # (batch, seq, heads)
         beta = beta.transpose(1, 2).unsqueeze(-1)  # (batch, heads, seq, 1)
 
+        # Zero beta for padded positions so they don't decay the state.
+        if attention_mask is not None:
+            beta = beta * mask
+
         if past_key_value is not None:
             # Hybrid path: apply past state then recur/scan over the chunk.
             # For seq_len == 1 this is a single recurrent step (streaming).
@@ -110,7 +114,7 @@ class GatedDeltaNet(nn.Module):
 
         # Output gate per head.
         gate = torch.sigmoid(self.gate_proj(hidden_states))  # (batch, seq, heads)
-        gate = gate.transpose(1, 2).unsqueeze(-1)  # (batch, heads, seq, 1)
+        gate = gate.unsqueeze(-1)  # (batch, seq, heads, 1)
         output = output.view(batch, seq_len, self.num_heads, self.head_dim)
         output = output * gate
         output = output.contiguous().view(batch, seq_len, self.all_head_size)
@@ -142,7 +146,8 @@ class GatedDeltaNet(nn.Module):
         z_new = beta.squeeze(-1) * z_past + k.squeeze(2)  # (b, h, d)
 
         o = torch.einsum("bhsd,bhsed->bhse", q, state_new.unsqueeze(2))  # (b, h, 1, d)
-        denom = torch.einsum("bhsd,bhsd->bhs", q, z_new.unsqueeze(2)).unsqueeze(-1) + self.eps  # (b, h, 1, 1)
+        denom = torch.einsum("bhsd,bhsd->bhs", q, z_new.unsqueeze(2)).unsqueeze(-1)  # (b, h, 1, 1)
+        denom = torch.where(denom.abs() < self.eps, self.eps, denom)
         o = o / denom
         return o, (state_new, z_new)
 
@@ -172,15 +177,20 @@ class GatedDeltaNet(nn.Module):
     def _parallel_scan(self, q, k, v, beta):
         """Fully parallel delta-rule scan over the full sequence.
 
-        Numerically stable formulation: instead of computing
-        exp(cum_log_beta) and exp(-cum_log_beta) directly (which overflow
-        for long sequences), we shift by the final cumulative log beta so
-        all exponentials are <= 1. The shift factor cancels out in the
-        output and the cached state is unchanged.
+        Numerically stable formulation: upcast scan math to float32 to avoid
+        fp16/fp32 underflow of exp(shift - cum_log_beta) for long sequences.
+        The shift factor cancels out in the output and the cached state is
+        unchanged.
         """
         batch, _, seq_len, _ = q.shape
 
-        log_beta = torch.log(beta + 1e-8)  # (batch, heads, seq, 1)
+        # Upcast scan math to float32 for numerical stability.
+        q32 = q.float()
+        k32 = k.float()
+        v32 = v.float()
+        beta32 = beta.float()
+
+        log_beta = torch.log(beta32 + 1e-8)  # (batch, heads, seq, 1)
         cum_log_beta = torch.cumsum(log_beta, dim=2)
 
         # Shift by the final cumulative log beta so all exps are <= 1.
@@ -189,26 +199,26 @@ class GatedDeltaNet(nn.Module):
 
         # State matrix: S_t = exp(cum[t]) * cumsum(exp(-cum) * (k ⊗ v))[t]
         # With shift: S_t = cumsum(w * (k ⊗ v))[t] (shift cancels in output).
-        outer = k.unsqueeze(-1) * v.unsqueeze(-2)  # (b, h, s, d, d)
+        outer = k32.unsqueeze(-1) * v32.unsqueeze(-2)  # (b, h, s, d, d)
         state = torch.cumsum(w.unsqueeze(-1) * outer, dim=2)  # (b, h, s, d, d)
 
         # Output: o_t = q_t @ S_t
-        o = torch.einsum("bhsd,bhsed->bhse", q, state)  # (b, h, s, d)
+        o = torch.einsum("bhsd,bhsed->bhse", q32, state)  # (b, h, s, d)
 
         # Normalizer: z_t = exp(cum[t]) * cumsum(exp(-cum) * k)[t]
         # With shift: z_t = cumsum(w * k)[t] (shift cancels in output).
-        w_k = w * k  # (b, h, s, d)
+        w_k = w * k32  # (b, h, s, d)
         z = torch.cumsum(w_k, dim=2)  # (b, h, s, d)
 
         # Denominator: q_t @ z_t. Clamp near-zero to avoid NaN.
-        denom = torch.einsum("bhsd,bhsd->bhs", q, z).unsqueeze(-1)  # (b, h, s, 1)
+        denom = torch.einsum("bhsd,bhsd->bhs", q32, z).unsqueeze(-1)  # (b, h, s, 1)
         denom = torch.where(denom.abs() < self.eps, self.eps, denom)
         o = o / denom
 
         # Final recurrent state for the last position (= actual S_last, z_last).
         final_state = state[:, :, -1, :, :]  # (b, h, d, d)
         final_z = z[:, :, -1, :]  # (b, h, d)
-        return o, (final_state, final_z)
+        return o.to(q.dtype), (final_state.to(q.dtype), final_z.to(q.dtype))
 
     # ------------------------------------------------------------------ helpers
     @staticmethod
