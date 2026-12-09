@@ -87,49 +87,52 @@ class MultiheadLatentAttention(nn.Module):
         """Args:
         hidden_states: (batch, seq_len, hidden_size)
         attention_mask: (batch, seq_len) bool, True = valid token
-        position_ids: (batch, seq_len) absolute positions for RoPE
+        position_ids: (batch, seq_len) positions for the current block only.
+            When a cache is present, the module adds the prefix offset
+            internally and builds full-sequence positions for k.
         past_key_value: cached latent (batch, kv_lora_rank, prev_seq) or None
         use_cache: whether to return the updated latent cache
         Returns:
             output: (batch, seq_len, hidden_size)
-            c_kv: (batch, kv_lora_rank, seq_len) latent cache for current block
+            c_kv: (batch, kv_lora_rank, full_seq_len) latent cache for the
+                full history (prefix + current block).
         """
         batch, seq_len, _ = hidden_states.shape
 
-        # Offset positions by the cached prefix length.
         prefix_len = past_key_value.shape[-1] if past_key_value is not None else 0
-        if position_ids is None:
-            # No caller-provided positions: compute absolute positions from
-            # the prefix length (avoids double counting when a cache exists).
-            position_ids = (
-                torch.arange(prefix_len, prefix_len + seq_len, device=hidden_states.device)
-                .unsqueeze(0)
-                .expand(batch, -1)
-            )
-        elif past_key_value is not None and prefix_len > 0:
-            # Caller gave positions for the current block only; shift them by
-            # the cached prefix length to get absolute positions.
-            position_ids = position_ids + prefix_len
+        full_seq_len = prefix_len + seq_len
 
-        # Query.
+        # Build absolute positions for the full key sequence.
+        if position_ids is None:
+            position_ids_full = torch.arange(full_seq_len, device=hidden_states.device).unsqueeze(0).expand(batch, -1)
+        elif past_key_value is not None and prefix_len > 0:
+            # position_ids covers the current block only; prepend prefix
+            # positions (0 .. prefix_len-1) for the cached latents.
+            prefix_positions = torch.arange(prefix_len, device=position_ids.device).unsqueeze(0).expand(batch, -1)
+            position_ids_full = torch.cat([prefix_positions, position_ids], dim=1)
+        else:
+            position_ids_full = position_ids
+
+        # Query for the current block.
         q = self._project_q(hidden_states)
         q = q.view(batch, seq_len, self.num_heads, self.qk_head_dim).transpose(1, 2)
 
-        # Key/value latent compression for the current block.
+        # Latent compression for the current block.
         c_kv = self.kv_down(hidden_states)  # (batch, seq_len, kv_lora_rank)
-        k, v = self._project_kv(c_kv)
-        k = k.view(batch, seq_len, self.num_heads, self.qk_head_dim).transpose(1, 2)
-        v = v.view(batch, seq_len, self.num_heads, self.v_head_dim).transpose(1, 2)
 
-        # Prepend cached prefix positions (projected from their latents).
+        # Prepend cached latents.
         if past_key_value is not None and prefix_len > 0:
-            past_k, past_v = self._project_kv(past_key_value.transpose(1, 2).contiguous())
-            past_k = past_k.view(batch, prefix_len, self.num_heads, self.qk_head_dim).transpose(1, 2)
-            past_v = past_v.view(batch, prefix_len, self.num_heads, self.v_head_dim).transpose(1, 2)
-            k = torch.cat([past_k, k], dim=2)
-            v = torch.cat([past_v, v], dim=2)
+            c_kv = torch.cat([past_key_value.transpose(1, 2).contiguous(), c_kv], dim=1)
 
-        q, k = self.rotary(q, k, position_ids)
+        # Project the FULL latent sequence (prefix + current) to k, v.
+        k, v = self._project_kv(c_kv)
+        k = k.view(batch, full_seq_len, self.num_heads, self.qk_head_dim).transpose(1, 2)
+        v = v.view(batch, full_seq_len, self.num_heads, self.v_head_dim).transpose(1, 2)
+
+        # Apply RoPE: q gets current-block positions, k gets full-sequence
+        # positions (cached prefix positions are 0 .. prefix_len-1).
+        q_pos = position_ids_full[:, prefix_len:] if past_key_value is not None else position_ids_full
+        q, k = self.rotary(q, k, q_position_ids=q_pos, k_position_ids=position_ids_full)
 
         # QK-Norm on the query/key (per-head qk_head_dim).
         q = self.qk_norm.q_norm(q)
@@ -169,12 +172,8 @@ class MultiheadLatentAttention(nn.Module):
         output = self.o_proj(output)
 
         # Cache the latent sequence for the full history (prefix + current).
-        c_kv_current = c_kv.transpose(1, 2).contiguous()  # (batch, rank, seq_len)
         if use_cache:
-            if past_key_value is not None and past_key_value.shape[-1] > 0:
-                present = torch.cat([past_key_value, c_kv_current], dim=-1)
-            else:
-                present = c_kv_current
+            present = c_kv.transpose(1, 2).contiguous()  # (batch, rank, full_seq_len)
         else:
             present = None
 

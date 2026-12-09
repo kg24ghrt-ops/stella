@@ -66,38 +66,60 @@ class RotaryEmbedding(nn.Module):
         self.register_buffer("cos_cached", emb.cos()[None, None, :, :], persistent=True)
         self.register_buffer("sin_cached", emb.sin()[None, None, :, :], persistent=True)
 
-    def forward(self, q: torch.Tensor, k: torch.Tensor, position_ids=None):
-        """Apply RoPE to q and k.
+    def forward(
+        self,
+        q: torch.Tensor,
+        k: torch.Tensor,
+        q_position_ids=None,
+        k_position_ids=None,
+    ):
+        """Apply RoPE to q and k with potentially different position ids.
 
         Args:
-            q: (batch, heads, seq_len, head_dim)
-            k: (batch, heads, seq_len, head_dim)
-            position_ids: (batch, seq_len) optional absolute positions.
+            q: (batch, heads, q_seq_len, head_dim)
+            k: (batch, heads, k_seq_len, head_dim)
+            q_position_ids: (batch, q_seq_len) optional absolute positions for q
+            k_position_ids: (batch, k_seq_len) optional absolute positions for k
         Returns:
             (q_rot, k_rot) same shapes as inputs.
         """
-        batch, heads, seq_len, head_dim = q.shape
+        batch, heads, q_seq_len, head_dim = q.shape
+        k_seq_len = k.shape[2]
         rotary_dim = int(head_dim * self.partial_rotary_frac)
 
-        if seq_len > self.cos_cached.shape[2]:
-            self._set_cos_sin_cache(seq_len)
+        max_seq = max(q_seq_len, k_seq_len)
+        if max_seq > self.cos_cached.shape[2]:
+            self._set_cos_sin_cache(max_seq)
 
-        if position_ids is None:
-            cos = self.cos_cached[:, :, :seq_len, :]
-            sin = self.sin_cached[:, :, :seq_len, :]
-        else:
-            cos = self.cos_cached[0, 0, position_ids, :].unsqueeze(1)
-            sin = self.sin_cached[0, 0, position_ids, :].unsqueeze(1)
+        def _get_cos_sin(pos_ids, seq_len):
+            if pos_ids is None:
+                return (
+                    self.cos_cached[:, :, :seq_len, :],
+                    self.sin_cached[:, :, :seq_len, :],
+                )
+            return (
+                self.cos_cached[0, 0, pos_ids, :].unsqueeze(1),
+                self.sin_cached[0, 0, pos_ids, :].unsqueeze(1),
+            )
+
+        q_cos, q_sin = _get_cos_sin(q_position_ids, q_seq_len)
+        k_cos, k_sin = _get_cos_sin(k_position_ids, k_seq_len)
 
         # Only the first rotary_dim dims get rotated; the remainder pass
         # through unchanged (NoPE for those dims).
         if rotary_dim < head_dim:
             q_rot = q.clone()
             k_rot = k.clone()
-            q_rot[..., :rotary_dim], k_rot[..., :rotary_dim] = apply_rope(
-                q[..., :rotary_dim], k[..., :rotary_dim], cos[..., :rotary_dim], sin[..., :rotary_dim]
+            q_rot[..., :rotary_dim] = (
+                q[..., :rotary_dim] * q_cos[..., :rotary_dim]
+                + rotate_half(q[..., :rotary_dim]) * q_sin[..., :rotary_dim]
+            )
+            k_rot[..., :rotary_dim] = (
+                k[..., :rotary_dim] * k_cos[..., :rotary_dim]
+                + rotate_half(k[..., :rotary_dim]) * k_sin[..., :rotary_dim]
             )
         else:
-            q_rot, k_rot = apply_rope(q, k, cos, sin)
+            q_rot = (q * q_cos) + (rotate_half(q) * q_sin)
+            k_rot = (k * k_cos) + (rotate_half(k) * k_sin)
 
         return q_rot, k_rot

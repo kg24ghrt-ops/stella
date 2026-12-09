@@ -258,6 +258,141 @@ def test_gqa_cache_with_past_matches_full():
     )
 
 
+def test_gqa_single_token_step_matches_full():
+    """A single-token GQA step with cache must match position-wise full recompute.
+
+    Catches the RoPE-position bug: cached prefix keys must keep their original
+    positions (0..prefix-1), not be rotated by the new token's position.
+    """
+    cfg = _tiny_config(delta_layer_frac=0.0, attn_type="gqa", num_kv_heads=2)
+    layer = GroupedQueryAttention(cfg, layer_idx=0)
+    layer.eval()
+
+    batch, prefix = 2, 5
+    full_hidden = torch.randn(batch, prefix + 1, cfg.hidden_size)
+    full_mask = torch.ones(batch, prefix + 1, dtype=torch.bool)
+
+    # Full recompute (no cache).
+    with torch.no_grad():
+        out_full, _ = layer(
+            hidden_states=full_hidden,
+            attention_mask=full_mask,
+            use_cache=False,
+        )
+
+    # Prefill prefix, get RAW cache.
+    with torch.no_grad():
+        _, present_prefix = layer(
+            hidden_states=full_hidden[:, :prefix, :],
+            attention_mask=full_mask[:, :prefix],
+            use_cache=True,
+        )
+
+    # Single-token step with cache — the new token is at absolute position
+    # `prefix`, cached keys are at positions 0..prefix-1.
+    last_hidden = full_hidden[:, -1:, :]
+    last_mask = full_mask[:, -1:]
+    with torch.no_grad():
+        out_step, _ = layer(
+            hidden_states=last_hidden,
+            attention_mask=last_mask,
+            past_key_value=present_prefix,
+            use_cache=False,
+        )
+
+    assert out_step.shape == (batch, 1, cfg.hidden_size)
+    assert torch.allclose(out_step[:, 0, :], out_full[:, -1, :], atol=1e-5), (
+        "GQA single-token step with cache must match full recompute last position"
+    )
+
+
+def test_mla_cache_with_past_matches_full():
+    """MLA chunk with past cache must equal full recompute."""
+    cfg = _tiny_config(delta_layer_frac=0.0, attn_type="mla")
+    layer = MultiheadLatentAttention(cfg, layer_idx=0)
+    layer.eval()
+
+    batch, prefix, chunk = 2, 4, 3
+    full_hidden = torch.randn(batch, prefix + chunk, cfg.hidden_size)
+    full_mask = torch.ones(batch, prefix + chunk, dtype=torch.bool)
+
+    with torch.no_grad():
+        out_full, present_full = layer(
+            hidden_states=full_hidden,
+            attention_mask=full_mask,
+            use_cache=True,
+        )
+    assert present_full.shape == (batch, cfg.kv_lora_rank, prefix + chunk)
+
+    with torch.no_grad():
+        _, present_prefix = layer(
+            hidden_states=full_hidden[:, :prefix, :],
+            attention_mask=full_mask[:, :prefix],
+            use_cache=True,
+        )
+        assert present_prefix.shape == (batch, cfg.kv_lora_rank, prefix)
+        out_chunk, present_chunk = layer(
+            hidden_states=full_hidden[:, prefix:, :],
+            attention_mask=full_mask[:, prefix:],
+            past_key_value=present_prefix,
+            use_cache=True,
+        )
+
+    # Cache after chunk must equal the full-history cache.
+    assert torch.allclose(present_chunk, present_full, atol=1e-6), "MLA chunk cache must equal full-history cache"
+    assert torch.allclose(out_chunk, out_full[:, prefix:, :], atol=1e-5), (
+        "MLA chunk output must match full recompute slice"
+    )
+
+
+def test_mla_single_token_step_matches_full():
+    """A single-token MLA step with cache must match position-wise full recompute.
+
+    Catches the RoPE-position bug: cached prefix latents must keep their
+    original positions (0..prefix-1), not be rotated by the new token's
+    position.
+    """
+    cfg = _tiny_config(delta_layer_frac=0.0, attn_type="mla")
+    layer = MultiheadLatentAttention(cfg, layer_idx=0)
+    layer.eval()
+
+    batch, prefix = 2, 5
+    full_hidden = torch.randn(batch, prefix + 1, cfg.hidden_size)
+    full_mask = torch.ones(batch, prefix + 1, dtype=torch.bool)
+
+    # Full recompute (no cache).
+    with torch.no_grad():
+        out_full, _ = layer(
+            hidden_states=full_hidden,
+            attention_mask=full_mask,
+            use_cache=False,
+        )
+
+    # Prefill prefix, get latent cache.
+    with torch.no_grad():
+        _, present_prefix = layer(
+            hidden_states=full_hidden[:, :prefix, :],
+            attention_mask=full_mask[:, :prefix],
+            use_cache=True,
+        )
+
+    # Single-token step with cache.
+    last_hidden = full_hidden[:, -1:, :]
+    last_mask = full_mask[:, -1:]
+    with torch.no_grad():
+        out_step, _ = layer(
+            hidden_states=last_hidden,
+            attention_mask=last_mask,
+            past_key_value=present_prefix,
+            use_cache=False,
+        )
+
+    assert out_step.shape == (batch, 1, cfg.hidden_size)
+    assert torch.allclose(out_step[:, 0, :], out_full[:, -1, :], atol=1e-5), (
+        "MLA single-token step with cache must match full recompute last position"
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Attention masking with padding
 # --------------------------------------------------------------------------- #
