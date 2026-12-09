@@ -85,9 +85,16 @@ class GatedDeltaNet(nn.Module):
         beta = torch.sigmoid(self.beta_proj(hidden_states))  # (batch, seq, heads)
         beta = beta.transpose(1, 2).unsqueeze(-1)  # (batch, heads, seq, 1)
 
-        if past_key_value is not None and seq_len == 1:
-            # True recurrent streaming step: consume previous state.
-            output, present = self._recurrent_step(q, k, v, beta, past_key_value)
+        if past_key_value is not None:
+            # Hybrid path: apply past state then recur/scan over the chunk.
+            # For seq_len == 1 this is a single recurrent step (streaming).
+            # For seq_len > 1 (speculative decoding / multi-token) we step
+            # through the chunk carrying the past state — correct and simple;
+            # chunks are typically tiny, so the Python loop is acceptable.
+            if seq_len == 1:
+                output, present = self._recurrent_step(q, k, v, beta, past_key_value)
+            else:
+                output, present = self._hybrid_scan(q, k, v, beta, past_key_value)
         else:
             # Parallel scan over the full sequence (training / prefill).
             output, present = self._parallel_scan(q, k, v, beta)
@@ -112,16 +119,48 @@ class GatedDeltaNet(nn.Module):
 
         q, k, v: (batch, heads, 1, head_dim)
         beta: (batch, heads, 1, 1)
-        past: (state_matrix, normalizer_vector)
+        past: (state_matrix, normalizer_vector) where
+            state_matrix is (batch, heads, head_dim, head_dim) and
+            normalizer_vector is (batch, heads, head_dim).
+        Returns:
+            output: (batch, heads, 1, head_dim)
+            present: (state_matrix, normalizer_vector)
         """
         state_past, z_past = past  # (b, h, d, d), (b, h, d)
-        state_new = beta * state_past + k.unsqueeze(-1) * v.unsqueeze(-2)  # (b, h, d, d)
-        z_new = beta * z_past.unsqueeze(-1) + k  # (b, h, d)
 
-        o = torch.einsum("bhsd,bhsed->bhse", q, state_new)  # (b, h, 1, d)
-        denom = torch.einsum("bhsd,bhsd->bhs", q, z_new).unsqueeze(-1) + self.eps  # (b, h, 1, 1)
+        # k ⊗ v for a single token -> (b, h, d, d)
+        kv_outer = k.squeeze(2).unsqueeze(-1) * v.squeeze(2).unsqueeze(-2)
+        state_new = beta * state_past + kv_outer  # (b, h, d, d)
+
+        # z_new = beta * z_past + k  -> (b, h, d)
+        z_new = beta.squeeze(-1) * z_past + k.squeeze(2)  # (b, h, d)
+
+        o = torch.einsum("bhsd,bhsed->bhse", q, state_new.unsqueeze(2))  # (b, h, 1, d)
+        denom = torch.einsum("bhsd,bhsd->bhs", q, z_new.unsqueeze(2)).unsqueeze(-1) + self.eps  # (b, h, 1, 1)
         o = o / denom
-        return o, (state_new, z_new.squeeze(-1))
+        return o, (state_new, z_new)
+
+    # ------------------------------------------------------------------ hybrid scan (past + chunk)
+    def _hybrid_scan(self, q, k, v, beta, past):
+        """Process a chunk of >1 token carrying a past state.
+
+        Steps through the chunk token-by-token using the recurrent step.
+        Correct for speculative decoding / multi-token generation with a
+        cached prefix. Chunks are typically tiny, so the Python loop is
+        acceptable.
+        """
+        batch, _, seq_len, _ = q.shape
+        outputs = []
+        state, z = past
+        for j in range(seq_len):
+            qj = q[:, :, j : j + 1, :]
+            kj = k[:, :, j : j + 1, :]
+            vj = v[:, :, j : j + 1, :]
+            betaj = beta[:, :, j : j + 1, :]
+            out_j, (state, z) = self._recurrent_step(qj, kj, vj, betaj, (state, z))
+            outputs.append(out_j)
+        output = torch.cat(outputs, dim=2)  # (b, h, s, d)
+        return output, (state, z)
 
     # ------------------------------------------------------------------ parallel scan (training / prefill)
     def _parallel_scan(self, q, k, v, beta):

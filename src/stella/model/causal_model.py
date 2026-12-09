@@ -171,6 +171,11 @@ class StellaCausalLM(PreTrainedModel):
 
         attention_mask = to_bool_mask(attention_mask)
 
+        # Gradient checkpointing + use_cache is incompatible (checkpointing
+        # re-runs the forward; return no cache while training with it).
+        if self.gradient_checkpointing and self.training:
+            use_cache = False
+
         presents = ()
         for layer_idx, layer in enumerate(self.layers):
             layer_past = past_key_values[layer_idx] if past_key_values is not None else None

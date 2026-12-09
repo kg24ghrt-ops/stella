@@ -77,12 +77,16 @@ class GroupedQueryAttention(nn.Module):
 
         # Offset positions by the cached prefix length.
         if position_ids is None:
+            # No caller-provided positions: compute absolute positions from
+            # the prefix length (avoids double counting when a cache exists).
             position_ids = (
                 torch.arange(prefix_len, prefix_len + seq_len, device=hidden_states.device)
                 .unsqueeze(0)
                 .expand(batch, -1)
             )
-        else:
+        elif past_key_value is not None and prefix_len > 0:
+            # Caller gave positions for the current block only; shift them by
+            # the cached prefix length to get absolute positions.
             position_ids = position_ids + prefix_len
 
         q = self.q_proj(hidden_states).view(batch, seq_len, self.num_heads, self.qk_head_dim).transpose(1, 2)
@@ -99,6 +103,10 @@ class GroupedQueryAttention(nn.Module):
 
         q = self.qk_norm.q_norm(q)
         k = self.qk_norm.k_norm(k)
+
+        # Keep the un-expanded KV heads (post-rotary / post-norm) for the
+        # cache; expand only at attention time (no copy via repeat_interleave).
+        k_cache_full, v_cache_full = k, v
 
         # Expand KV heads to match query heads at attention time (no copy).
         k = k.repeat_interleave(self.num_queries_per_kv, dim=1)
@@ -128,12 +136,7 @@ class GroupedQueryAttention(nn.Module):
 
         # Cache the un-expanded KV heads for the full history.
         if use_cache:
-            k_full = k.view(batch, self.num_heads, full_seq, self.v_head_dim)
-            v_full = v.view(batch, self.num_heads, full_seq, self.v_head_dim)
-            # Un-expand: take every num_queries_per_kv-th head.
-            k_cache = k_full[:, :: self.num_queries_per_kv, :, :].contiguous()
-            v_cache = v_full[:, :: self.num_queries_per_kv, :, :].contiguous()
-            present = (k_cache, v_cache)
+            present = (k_cache_full, v_cache_full)
         else:
             present = None
 

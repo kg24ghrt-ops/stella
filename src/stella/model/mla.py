@@ -99,12 +99,16 @@ class MultiheadLatentAttention(nn.Module):
         # Offset positions by the cached prefix length.
         prefix_len = past_key_value.shape[-1] if past_key_value is not None else 0
         if position_ids is None:
+            # No caller-provided positions: compute absolute positions from
+            # the prefix length (avoids double counting when a cache exists).
             position_ids = (
                 torch.arange(prefix_len, prefix_len + seq_len, device=hidden_states.device)
                 .unsqueeze(0)
                 .expand(batch, -1)
             )
-        else:
+        elif past_key_value is not None and prefix_len > 0:
+            # Caller gave positions for the current block only; shift them by
+            # the cached prefix length to get absolute positions.
             position_ids = position_ids + prefix_len
 
         # Query.
